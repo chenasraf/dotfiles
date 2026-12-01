@@ -230,6 +230,7 @@ on-mode-changed = []
     alt-shift-z = 'exec-and-forget open -a "Zen Browser"'
 
     alt-shift-r = 'resize width 2560'
+    alt-shift-e = 'resize width 3412'
     alt-shift-b = 'balance-sizes'
 
 # 'service' binding mode declaration.
@@ -272,3 +273,8 @@ run = ['move-node-to-workspace 2']
 [[on-window-detected]]
 if.app-id = 'com.berserk-games.tabletop-simulator'
 run = ['resize width 2560']
+
+[[on-window-detected]]
+if.app-id = 'app.zen-browser.zen'
+if.window-title-regex-substring = '^Little Zen$'
+run = ['layout floating']
