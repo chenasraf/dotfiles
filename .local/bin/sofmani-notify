@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# Run sofmani, then send what it did to ntfy-agent: what got installed and
+# updated, and on a failure, which installer failed, at which step, and why.
+#
+#   sofmani-notify [sofmani args...]
+#
+# The report comes from sofmani's log file rather than its output, so sofmani
+# keeps the terminal to itself (colors, sudo prompts, brew progress). The log
+# holds debug lines even when debug is off, and those name the installer each
+# error belongs to.
+#
+# sofmani exits 0 even when an installer fails and stops the run, so the log
+# is also the only place a failure shows up.
+set -uo pipefail
+
+LOG=$(sofmani -l 2>/dev/null) || LOG=''
+before=0
+[ -n "$LOG" ] && [ -f "$LOG" ] && before=$(wc -c < "$LOG")
+
+sofmani "$@"
+status=$?
+
+# Ctrl-C: whoever pressed it already knows.
+[ "$status" -eq 130 ] && exit 130
+[ -n "$LOG" ] && [ -f "$LOG" ] || exit "$status"
+
+# sofmani truncates an oversized log when it starts, so a log smaller than it
+# was holds only this run.
+after=$(wc -c < "$LOG")
+if [ "$after" -lt "$before" ]; then
+    run=$(cat "$LOG")
+else
+    run=$(tail -c "+$((before + 1))" "$LOG")
+fi
+
+# Flags like --vars, -m or -h exit before an install run starts, and leave
+# nothing to report.
+grep -q '\[DEBUG\] Sofmani version' <<< "$run" || exit "$status"
+
+report=$(awk '
+    /\[DEBUG\] Sofmani version/ { delete_all() }
+    !/^[0-9][0-9][0-9][0-9]\/[0-9][0-9]\/[0-9][0-9] / { next }
+    {
+        line = $0
+        sub(/^[^[]*\[/, "", line)
+        level = substr(line, 1, index(line, "]") - 1)
+        gsub(/ /, "", level)
+        msg = substr(line, index(line, "]") + 2)
+    }
+    # Every installer, group children included, logs this before it does
+    # anything, so the latest one is the installer an error belongs to.
+    level == "DEBUG" && match(msg, /^Checking [a-z-]+: /) {
+        current = substr(msg, 10); step = "checking"; next
+    }
+    level == "INFO" && msg ~ /^Installing / { step = "installing"; next }
+    level == "INFO" && msg ~ /^Updating / { step = "updating"; next }
+    level == "ERROR" {
+        if (pending != "") print "FATAL\t" pending
+        pending = (current == "" ? "" : current " (while " step "): ") msg
+        next
+    }
+    level == "WARN" && msg == "Allowed to fail, continuing" && pending != "" {
+        print "ALLOWED\t" pending; pending = ""; next
+    }
+    level == "INFO" && msg ~ /^Summary:/ { insummary = 1; summary = 1; total = 0; next }
+    level == "INFO" && insummary && msg ~ /^  (Installed|Upgraded):$/ {
+        section = (msg ~ /Installed/ ? "INSTALLED" : "UPDATED"); next
+    }
+    # Items nest under their group or manifest; only the leaves are reported.
+    level == "INFO" && insummary && match(msg, /^ +- /) {
+        name = substr(msg, RLENGTH + 1); sub(/^[^:]*: /, "", name)
+        items[++total] = section "\t" name; itemdepth[total] = RLENGTH
+        next
+    }
+    level == "INFO" && msg == "Complete" { complete = 1 }
+    END {
+        if (pending != "") print "FATAL\t" pending
+        for (i = 1; i <= total; i++)
+            if (i == total || itemdepth[i + 1] <= itemdepth[i]) print items[i]
+        if (summary) print "SUMMARY"
+        if (complete) print "COMPLETE"
+    }
+    function delete_all() {
+        current = ""; step = ""; pending = ""; insummary = 0; summary = 0; complete = 0; total = 0
+    }
+' <<< "$run")
+
+join() { paste -sd, - | sed 's/,/, /g'; }
+installed=$(awk -F'\t' '$1 == "INSTALLED" { print $2 }' <<< "$report" | join)
+updated=$(awk -F'\t' '$1 == "UPDATED" { print $2 }' <<< "$report" | join)
+fatal=$(awk -F'\t' '$1 == "FATAL" { print $2 }' <<< "$report")
+allowed=$(awk -F'\t' '$1 == "ALLOWED" { print $2 }' <<< "$report")
+complete=$(grep -c '^COMPLETE$' <<< "$report")
+summary=$(grep -c '^SUMMARY$' <<< "$report")
+
+# No summary means the run never started, e.g. on a config validation error.
+lines=()
+[ -n "$installed" ] && lines+=("Installed: $installed")
+[ -n "$updated" ] && lines+=("Updated: $updated")
+[ "${#lines[@]}" -eq 0 ] && [ "$summary" -gt 0 ] && lines+=('Nothing new to install or update')
+
+failed=false
+if [ -n "$allowed" ]; then
+    failed=true
+    while IFS= read -r e; do lines+=("Failed, allowed to fail: $e"); done <<< "$allowed"
+fi
+if [ -n "$fatal" ]; then
+    failed=true
+    while IFS= read -r e; do lines+=("Failed: $e"); done <<< "$fatal"
+    [ "$summary" -gt 0 ] && lines+=('The run stopped there, the installers after it did not run.')
+elif [ "$status" -ne 0 ] || [ "$complete" -eq 0 ]; then
+    failed=true
+    last=$(grep -o '\[DEBUG\] Checking [a-z-]*: .*' <<< "$run" | tail -1 | sed 's/^\[DEBUG\] Checking //')
+    lines+=("sofmani exited with status $status${last:+ while on $last}")
+fi
+
+if $failed; then
+    args=(-T 'sofmani failed' -p high --tags warning)
+else
+    args=(-T 'sofmani' --tags package)
+fi
+printf '%s\n' "${lines[@]}" | ntfy-agent "${args[@]}" \
+    || printf 'sofmani-notify: could not send the notification\n' >&2
+
+exit "$status"
