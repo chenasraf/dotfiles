@@ -66,8 +66,11 @@ printf '%s' "$msg" | "$HOME/.dotfiles/.local/bin/ntfy-agent" -T 'research done' 
   asked for progress pings.
 - **A background agent, workflow or `run_in_background` command** — send when its completion
   notification arrives, after reading its result, so the message can include the outcome.
-- **Something external** (CI run, deploy, a URL coming up, a file appearing, a process exiting) —
-  start a poller with Bash `run_in_background: true` that waits on the condition and sends from
+- **Something external that changes slowly** (a PR review, a reply, a merge, a release appearing:
+  hours or days, checked every few hours) — add a reminder with `--check` (below). It keeps
+  checking after the session closes.
+- **Something external that changes quickly** (CI run, deploy, a URL coming up, a file appearing, a
+  process exiting) — start a poller with Bash `run_in_background: true` that waits on the condition and sends from
   inside the script, so the notification goes out even while the session sits idle. Match the poll
   interval to how fast the thing changes, and always cap the wait so a condition that never comes
   true still ends in a notification:
@@ -123,6 +126,20 @@ R="$HOME/.dotfiles/.local/bin/ntfy-remind"
   pointing the user at commands to run themselves, give the wand form: `ntfy remind` (lists),
   `ntfy remind add …`, `ntfy remind rm <id>` — same flags. The agent itself keeps calling `"$R"`,
   since the `ntfy` alias is invisible to Bash tool calls.
+- **Checks:** `--check '<cmd>'` makes a reminder conditional. When due, the tick runs the command
+  with `bash -c` in the directory it was added from, with a 2-minute timeout, and its exit code
+  decides what happens: `0` sends its stdout as the message (or the reminder's message if stdout
+  is empty), `1` stays quiet and keeps the schedule, `10` sends and then removes the reminder (the
+  thing it watched for is over), and any other code or a timeout sends a `warning` that the check
+  failed. With a check, the message is optional. The command gets `$NTFY_REMIND_STATE`, a file of
+  its own that persists between runs, so it can report only what is new since the last run. The
+  file is deleted with the reminder. Put a check longer than a line in a script, and give the
+  script an absolute path: the tick runs under launchd without your shell setup.
+
+  ```bash
+  "$R" add --every 12h --at 09:00 -T 'cert PR' -u '<pr url>' --check "$HOME/.local/share/watch/pr.sh"
+  ```
+
 - **To remove** one the user names by content, `list` first and match it, then `rm` the id — do
   not guess an id. Confirm before removing more than the one asked for.
 - If `add` warns the tick is not installed, run `"$R" install` (or `sofmani -f ntfy-remind`).

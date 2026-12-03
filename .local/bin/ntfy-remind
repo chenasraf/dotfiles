@@ -16,7 +16,18 @@
 #   ntfy-remind add --in 20m 'take the laundry out'
 #   ntfy-remind add --at 15:30 -T 'standup' 'join the call'
 #   ntfy-remind add --every weekday --at 09:00 'check the deploy dashboard'
+#   ntfy-remind add --every 12h --check '~/bin/pr-replied 123' -T 'PR 123'
 #   ntfy-remind list
+#
+# A reminder with --check runs that command (bash -c, in the directory it was
+# added from) when due, and its exit code decides what happens:
+#   0   send — its stdout is the message, or the reminder's own when empty
+#   1   nothing to report — stay quiet and keep the schedule
+#   10  send, then remove the reminder: what it watched for is over
+#   any other, or a run past CHECK_TIMEOUT: send a warning that the check failed
+# The command gets NTFY_REMIND_ID and NTFY_REMIND_STATE, a file of its own
+# that survives between runs (for "only what is new since last time"), and is
+# deleted with the reminder.
 #   ntfy-remind rm 3f2a
 #
 # Written for bash 3.2, the /bin/bash launchd and cron find on macOS.
@@ -35,6 +46,9 @@ CRON_TAG='# ntfy-remind'
 # How late a reminder can fire before its message says so. Ticks are a minute
 # apart, so anything past this means the machine was asleep or off.
 LATE_AFTER=300
+# Ticks run one at a time, so a hung check would hold back every reminder.
+CHECK_TIMEOUT=120
+CHECK_DONE=10
 
 die() { printf 'ntfy-remind: %s\n' "$*" >&2; exit 1; }
 
@@ -43,6 +57,10 @@ usage() {
 Usage: ntfy-remind <command> [options]
 
   add [options] <message...>   schedule a reminder (message from stdin if none)
+      -c, --check <cmd>        when due, run cmd and let it decide: exit 0 sends
+                               its stdout (or the message), 1 stays quiet, 10
+                               sends and removes the reminder, others warn;
+                               the message is optional with a check
       --in <dur>               once, after a duration: 20m, 2h, 1h30m, 3d, 1w
       --at <when>              once at HH:MM (next occurrence), 'tomorrow HH:MM'
                                or 'YYYY-MM-DD HH:MM'; with --every, the time of day
@@ -176,9 +194,10 @@ at_epoch() {
 # --- commands -------------------------------------------------------------
 
 cmd_add() {
-    local in='' at='' every='' title=reminder prio=default tags=alarm_clock click='' topic='' markdown=false
+    local in='' at='' every='' title=reminder prio=default tags=alarm_clock click='' topic='' markdown=false check=''
     while [ "$#" -gt 0 ]; do
         case "$1" in
+            -c|--check) check="$2"; shift 2 ;;
             --in) in="$2"; shift 2 ;;
             --at) at="$2"; shift 2 ;;
             --every) every="$2"; shift 2 ;;
@@ -195,13 +214,13 @@ cmd_add() {
     done
     case "$prio" in min|low|default|high|max|urgent|[1-5]) ;; *) die "unknown priority: $prio" ;; esac
 
-    local message
+    local message=''
     if [ "$#" -gt 0 ]; then
         message="$*"
-    elif [ ! -t 0 ]; then
+    elif [ -z "$check" ] && [ ! -t 0 ]; then
         message=$(cat)
     fi
-    [ -n "${message:-}" ] || die 'nothing to remind about: give a message'
+    [ -n "$message" ] || [ -n "$check" ] || die 'nothing to remind about: give a message or --check'
 
     local now next interval=0 days='' time='' repeat='' secs
     now=$(date +%s)
@@ -246,13 +265,17 @@ cmd_add() {
         --arg priority "$prio" --arg tags "$tags" --arg click "$click" --arg topic "$topic" \
         --argjson markdown "$markdown" --argjson next "$next" --argjson created "$now" \
         --argjson interval "$interval" --arg days "$days" --arg time "$time" --arg repeat "$repeat" \
+        --arg check "$check" --arg cwd "$PWD" \
         '{id: $id, message: $message, title: $title, priority: $priority, tags: $tags,
           click: $click, topic: $topic, markdown: $markdown, next: $next, created: $created,
-          interval: $interval, days: $days, time: $time, repeat: $repeat}' \
+          interval: $interval, days: $days, time: $time, repeat: $repeat}
+          + (if $check == "" then {} else {check: $check, cwd: $cwd} end)' \
         > "$DIR/$id.json.tmp"
     mv "$DIR/$id.json.tmp" "$DIR/$id.json"
 
-    printf '%s  %s%s  %s\n' "$id" "$(fmt "$next" '+%a %d %b %H:%M')" "${repeat:+, $repeat}" "$message"
+    local label=$message
+    [ -z "$check" ] || label="check: $check"
+    printf '%s  %s%s  %s\n' "$id" "$(fmt "$next" '+%a %d %b %H:%M')" "${repeat:+, $repeat}" "$label"
     installed || printf 'ntfy-remind: the tick is not installed here, so this will not fire; run: ntfy remind install\n' >&2
 }
 
@@ -269,7 +292,8 @@ cmd_list() {
     fi
     local id next repeat title message
     jq -rs 'sort_by(.next)[] | [.id, .next, (if .repeat == "" then "once" else .repeat end),
-        .title, (.message | gsub("\n"; " "))] | @tsv' "$DIR"/*.json |
+        .title, ((if (.check // "") == "" then .message else "check: \(.check)" end) | gsub("\n"; " "))]
+        | @tsv' "$DIR"/*.json |
     while IFS=$'\t' read -r id next repeat title message; do
         printf '%s  %s  %-26s  %s: %s\n' "$id" "$(fmt "$next" '+%a %d %b %H:%M')" "$repeat" "$title" "$message"
     done
@@ -284,8 +308,9 @@ cmd_rm() {
             rc=1
             continue
         fi
-        printf 'removed %s: %s\n' "$id" "$(jq -r .message "$DIR/$id.json")"
-        rm -f "$DIR/$id.json"
+        printf 'removed %s: %s\n' "$id" \
+            "$(jq -r 'if (.check // "") == "" then .message else "check: \(.check)" end' "$DIR/$id.json")"
+        rm -f "$DIR/$id.json" "$DIR/$id.state"
     done
     return "$rc"
 }
@@ -304,7 +329,7 @@ cmd_tick() {
     fi
     trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT
 
-    local now f next message title prio tags click topic markdown interval days time repeat id
+    local now f next message title prio tags click topic markdown interval days time repeat id check cwd remove
     now=$(date +%s)
     for f in "$DIR"/*.json; do
         [ -e "$f" ] || continue
@@ -316,26 +341,86 @@ cmd_tick() {
         topic=$(jq -r .topic "$f") interval=$(jq -r .interval "$f") days=$(jq -r .days "$f")
         time=$(jq -r .time "$f") repeat=$(jq -r .repeat "$f")
         markdown=$(jq -r 'if .markdown then "-m" else "" end' "$f")
+        check=$(jq -r '.check // ""' "$f") cwd=$(jq -r '.cwd // ""' "$f")
+        remove=false
+
+        if [ -n "$check" ]; then
+            run_check "$id" "$check" "$cwd"
+            case "$CHECK_RC" in
+                0) message=${CHECK_OUT:-${message:-$check}} ;;
+                1) advance "$f" "$now" "$next" "$interval" "$days" "$time"; continue ;;
+                "$CHECK_DONE") message=${CHECK_OUT:-${message:-$check}}; remove=true ;;
+                *)
+                    title="$title: check failed" prio=high tags=warning markdown=''
+                    if [ "$CHECK_RC" = 124 ]; then
+                        message="Timed out after ${CHECK_TIMEOUT}s: $check"
+                    else
+                        message="Exit $CHECK_RC: $check"
+                    fi
+                    [ -z "$CHECK_ERR" ] || message="$message"$'\n'"$CHECK_ERR"
+                    ;;
+            esac
+        fi
 
         [ $((now - next)) -lt "$LATE_AFTER" ] ||
             message="$message"$'\n'"(due $(fmt "$next" '+%a %H:%M'), sent late)"
-        [ -z "$repeat" ] ||
+        [ -z "$repeat" ] || [ "$remove" = true ] ||
             message="$message"$'\n'"($repeat · ntfy remind rm $id)"
 
         # A failed send leaves the reminder due, so the next tick retries it.
         "$AGENT" -T "$title" -p "$prio" --tags "$tags" $markdown \
             ${click:+-u "$click"} ${topic:+-t "$topic"} "$message" || continue
 
-        if [ "$interval" -gt 0 ]; then
-            next=$((next + ((now - next) / interval + 1) * interval))
-        elif [ -n "$days" ]; then
-            next=$(next_on_days "$now" "$days" "$time")
+        if [ "$remove" = true ]; then
+            rm -f "$f" "${f%.json}.state"
         else
-            rm -f "$f"
-            continue
+            advance "$f" "$now" "$next" "$interval" "$days" "$time"
         fi
-        jq --argjson next "$next" '.next = $next' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
     done
+}
+
+# Move a reminder that just came due to its next fire, or delete a one-time one.
+# advance <file> <now> <next> <interval> <days> <time>
+advance() {
+    local f=$1 now=$2 next=$3 interval=$4 days=$5 time=$6
+    if [ "$interval" -gt 0 ]; then
+        next=$((next + ((now - next) / interval + 1) * interval))
+    elif [ -n "$days" ]; then
+        next=$(next_on_days "$now" "$days" "$time")
+    else
+        rm -f "$f" "${f%.json}.state"
+        return
+    fi
+    jq --argjson next "$next" '.next = $next' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+}
+
+# Run a reminder's check, killing it past CHECK_TIMEOUT (macOS has no
+# timeout(1)). Sets CHECK_RC (124 on timeout), CHECK_OUT and CHECK_ERR, the
+# last lines of its stderr.
+# run_check <id> <command> <cwd>
+run_check() {
+    local id=$1 cmd=$2 cwd=$3 out err pid waited=0
+    out=$(mktemp) err=$(mktemp)
+    (
+        cd "${cwd:-$HOME}" 2>/dev/null || cd "$HOME"
+        NTFY_REMIND_ID=$id NTFY_REMIND_STATE="$DIR/$id.state" exec /bin/bash -c "$cmd"
+    ) >"$out" 2>"$err" </dev/null &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+        if [ "$waited" -ge "$CHECK_TIMEOUT" ]; then
+            kill "$pid" 2>/dev/null || true
+            break
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    CHECK_RC=0
+    # Its stderr is bash's "Terminated" notice for a killed check.
+    wait "$pid" 2>/dev/null || CHECK_RC=$?
+    [ "$waited" -lt "$CHECK_TIMEOUT" ] || CHECK_RC=124
+    CHECK_OUT=$(cat "$out")
+    CHECK_ERR=$(tail -n 3 "$err")
+    rm -f "$out" "$err"
 }
 
 cron_line() { printf '* * * * * "%s" tick >>"%s/tick.log" 2>&1 %s' "$SELF" "$DIR" "$CRON_TAG"; }

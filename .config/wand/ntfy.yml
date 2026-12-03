@@ -181,6 +181,9 @@ remind:
           description: "Once at HH:MM, 'tomorrow HH:MM' or 'YYYY-MM-DD HH:MM'; with --every, the time of day or first fire"
         every:
           description: 'Repeat: an interval (2h, 1d), or day, weekday, weekend, mon,wed,... (needs --at HH:MM)'
+        check:
+          alias: c
+          description: 'Run this command when due: exit 0 sends its output, 1 stays quiet, 10 sends and removes the reminder'
       cmd: |
         # The global flags are passed on only when given, so ntfy-remind's own
         # defaults apply otherwise — in particular its topic, which is
@@ -189,6 +192,7 @@ remind:
         [ -z "$WAND_FLAG_IN" ] || opts+=(--in "$WAND_FLAG_IN")
         [ -z "$WAND_FLAG_AT" ] || opts+=(--at "$WAND_FLAG_AT")
         [ -z "$WAND_FLAG_EVERY" ] || opts+=(--every "$WAND_FLAG_EVERY")
+        [ -z "$WAND_FLAG_CHECK" ] || opts+=(--check "$WAND_FLAG_CHECK")
         [ -z "$WAND_FLAG_TITLE" ] || opts+=(-T "$WAND_FLAG_TITLE")
         [ -z "$WAND_FLAG_PRIORITY" ] || opts+=(-p "$WAND_FLAG_PRIORITY")
         [ -z "$WAND_FLAG_TAGS" ] || opts+=(--tags "$WAND_FLAG_TAGS")
