@@ -69,5 +69,5 @@ source "$DOTFILES/tmux.zsh"
 
 # if not in tmux and not on ssh...
 if [[ -z "$TMUX" && -z "$SSH_TTY" ]]; then
-  tx df
+  tx attach || tx df
 fi
