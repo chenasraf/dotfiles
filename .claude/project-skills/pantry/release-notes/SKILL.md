@@ -77,10 +77,21 @@ does. Present tense, second person, no jargon (no API, sync, cache, endpoint, co
 4. **Render** each destination in config.yml into `release-notes/<version>/<file>`, using only the
    fragments whose `platforms` reach it (through the `platforms:` map):
    - **Long text (limit ≥ 4000, Apple) and markdown (Nextcloud App Store)**: each headline as its
-     own short paragraph; notable items as a list; minor items folded per area ("Shopping trips:
-     three smaller fixes."). Text destinations are plain text: no markdown syntax, `• ` for list
-     items. Markdown destinations use paragraphs and lists only, never headings: `make appstore`
-     adds the `## <version>` heading. Every destination keeps each paragraph and list item on one
+     own short paragraph; notable items as a list; minor items as a second list, one short item
+     each, with related minor fixes in one area folded into one item ("Shopping trips: three
+     smaller fixes."). Each section opens with its own lead-in line, `Highlights:`, `Also new:`
+     and `Smaller changes and fixes:`, leaving out a section with nothing in it; never run
+     unrelated items together in one paragraph. An item gets its own line only when people
+     wouldn't find it on their own or it changes a habit (search moved, long-press does something
+     else); polish people will notice anyway (screens that work the same everywhere, smoother
+     animations, menus placed better, roomier layouts) folds into one "A cleaner, more consistent
+     app: …" line in `Also new:` and one "Smoother all round: …" line in the smaller list. Name
+     a feature by what people do ("Long-press for all actions"), never by an abstraction ("One menu
+     for everything"), and say what's possible ("the add bar can expand"), not what happens on its
+     own ("the add bar expands"). The same applies to the short destinations' feature lists. Text destinations are plain text: no markdown
+     syntax, `• ` for list items. Markdown destinations use paragraphs and lists only, never
+     headings (the lead-in lines are bold paragraphs, `**Highlights:**`): `make appstore` adds the `## <version>`
+     heading. Every destination keeps each paragraph and list item on one
      line, never hard-wrapped: the server's What's new dialog shows every newline as a line break.
    - **Short (limit 500, Play and Wear)**: at most 2–3 headlines — one is a sentence, more than one
      a `• ` list, one line each — then the notable features as a
@@ -133,7 +144,7 @@ A change gets a page only when at least one holds:
 3. **A new place**: a new tab, view or flow that needs a reason to visit.
 
 Never: fixes, speed or reliability, settings toggles that explain themselves, clearly labelled
-buttons where people would look anyway. At most **2 upgrader pages per release per platform**; extras wait
+buttons where people would look anyway. At most **3 upgrader pages per release per platform**; extras wait
 for a later release or share a page. The new-user tour grows only for the core loop it already
 covers (lists, adding, scanning, shopping, watch). The app keeps the same rubric on
 `kAppOnboardingPages` in `lib/views/onboarding/onboarding_pages.dart`.
