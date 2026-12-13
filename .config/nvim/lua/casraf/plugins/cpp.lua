@@ -66,6 +66,17 @@ vim.api.nvim_create_autocmd('FileType', {
   end,
 })
 
+-- Code actions clangd lacks, such as adding a member to a constructor; see
+-- casraf.lib.cpp_actions.
+vim.api.nvim_create_autocmd('FileType', {
+  pattern = 'cpp',
+  callback = function(args)
+    if vim.bo[args.buf].buftype == '' then
+      vim.lsp.start(require('casraf.lib.cpp_actions').config, { bufnr = args.buf })
+    end
+  end,
+})
+
 -- GCC check on open and save, for projects that keep a GCC compilation database at
 -- GCC_DB below their root (`make compile-db` writes one). clangd stays the language
 -- server; this adds the real compiler's diagnostics, which clangd misses in places:
