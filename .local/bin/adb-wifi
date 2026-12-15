@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+# Connects Android devices that have wireless debugging on, without knowing their IP or port.
+#
+# Wireless debugging (Android 11+) announces each device over mDNS as `_adb-tls-connect._tcp`
+# with its current address; the port changes every time wireless debugging restarts, so the
+# announcement is the only reliable source. A device paired with this machine once (`adb-wifi
+# pair`) accepts `adb connect` from it without asking again.
+#
+#   adb-wifi                      connect everything announced, then list connected devices
+#   adb-wifi phone|watch          connect and print the serial of the first phone / watch
+#   adb-wifi phone|watch -w 60    the same, waiting up to 60s for it to appear
+#   adb-wifi list                 list connected devices with their kind and model
+#   adb-wifi pair                 pair with a device showing "Pair device with pairing code"
+#
+# For scripts:  ANDROID_SERIAL=$(adb-wifi phone -w 120) adb install -r app.apk
+set -euo pipefail
+
+die() { printf 'adb-wifi: %s\n' "$*" >&2; exit 1; }
+command -v adb >/dev/null || die 'adb not found (install Android platform-tools)'
+
+# Runs a dns-sd query for $1 seconds; dns-sd browses until killed.
+dns_sd() {
+  local secs=$1
+  shift
+  dns-sd "$@" >"$tmp" 2>/dev/null &
+  local pid=$!
+  sleep "$secs"
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  cat "$tmp"
+}
+
+# macOS's own Bonjour, used when adb's built-in mDNS listener comes back empty (it can stop
+# seeing announcements that the system still receives).
+announced_macos() {
+  command -v dns-sd >/dev/null || return 0
+  local instance
+  for instance in $(dns_sd 2 -B "$1._tcp" local. | awk '$2 == "Add" { print $NF }' | sort -u); do
+    dns_sd 2 -L "$instance" "$1._tcp" local. |
+      sed -n 's/.* can be reached at \([^ ]*\)\.:\([0-9]*\) .*/\1:\2/p' | head -1
+  done
+}
+
+announced() {
+  local found
+  found=$(adb mdns services 2>/dev/null | awk -v svc="$1" '$0 ~ svc { print $NF }' | sort -u)
+  [[ -z $found ]] && found=$(announced_macos "$1")
+  [[ -n $found ]] && echo "$found"
+  return 0
+}
+
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
+
+connect_announced() {
+  local addr state
+  for addr in $(announced _adb-tls-connect); do
+    state=$(adb devices | awk -v a="$addr" '$1 == a { print $2 }')
+    [[ $state == device ]] && continue
+    # A dropped session (screen off, network change) stays listed as offline, and adb treats
+    # an offline address as already connected until it is disconnected.
+    [[ -n $state ]] && adb disconnect "$addr" >/dev/null 2>&1
+    adb connect "$addr" >/dev/null 2>&1 || true
+  done
+}
+
+kind_of() {
+  if adb -s "$1" shell getprop ro.build.characteristics 2>/dev/null | grep -q watch; then
+    echo watch
+  else
+    echo phone
+  fi
+}
+
+serials() { adb devices | awk 'NR > 1 && $2 == "device" { print $1 }'; }
+
+list() {
+  local s found=false
+  for s in $(serials); do
+    found=true
+    printf '%-6s %-22s %s\n' "$(kind_of "$s")" \
+      "$(adb -s "$s" shell getprop ro.product.model 2>/dev/null | tr -d '\r')" "$s"
+  done
+  $found || echo 'no devices connected' >&2
+}
+
+# Prints the serial of the first connected device of kind $1. A device reachable both by IP and
+# by its mDNS name is the same device; either serial works.
+find_kind() {
+  local s
+  for s in $(serials); do
+    [[ $(kind_of "$s") == "$1" ]] && echo "$s" && return
+  done
+  return 1
+}
+
+pair() {
+  local addrs
+  addrs=$(announced _adb-tls-pairing)
+  [[ -n $addrs ]] || die 'no device is pairing: open Settings → Developer options → Wireless debugging → Pair device with pairing code, then rerun'
+  for addr in $addrs; do
+    echo "pairing with $addr (enter the 6-digit code shown on the device)"
+    adb pair "$addr"
+  done
+  sleep 2
+  connect_announced
+  list
+}
+
+cmd=${1:-}
+case $cmd in
+  '')
+    connect_announced
+    list
+    ;;
+  list) list ;;
+  pair) pair ;;
+  phone | watch)
+    wait=0
+    shift
+    while [[ $# -gt 0 ]]; do
+      case $1 in
+        -w | --wait) wait=${2:?--wait needs seconds}; shift 2 ;;
+        *) die "unknown option $1" ;;
+      esac
+    done
+    deadline=$((SECONDS + wait))
+    while true; do
+      connect_announced
+      find_kind "$cmd" && exit 0
+      ((SECONDS >= deadline)) && break
+      sleep 3
+    done
+    addrs=$(announced _adb-tls-connect)
+    for addr in $addrs; do
+      # The device answers on TCP but adb can't reach it: the adb server was started by a
+      # process macOS denies local-network access (e.g. a sandboxed agent shell), and every
+      # client shares that server.
+      if nc -z -G 2 "${addr%:*}" "${addr##*:}" 2>/dev/null; then
+        die "$addr answers, but the adb server can't reach the local network — run 'adb kill-server' and retry from your terminal"
+      fi
+    done
+    if [[ -n $addrs ]]; then
+      die "no $cmd connected: a device is announced but not answering — wake and unlock it, then rerun (or pass -w 60)"
+    fi
+    die "no $cmd found: turn on Settings → Developer options → Wireless debugging on it (same network as this machine)"
+    ;;
+  -h | --help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) die "unknown command $cmd (try --help)" ;;
+esac
