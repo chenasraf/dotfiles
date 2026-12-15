@@ -1,4 +1,5 @@
--- Starting content for files that open empty, keyed by filename glob.
+-- Starting content for files that open empty, keyed by filename glob. A template is a
+-- list of lines, or a function from the file's path to one.
 --
 -- Tokens filled in from the file's path, for /src/actor/player.hpp:
 --   {{dirname}}   actor
@@ -14,9 +15,23 @@ local function namespace(...)
   return lines
 end
 
+local header_exts = { 'h', 'hpp', 'hh', 'hxx' }
+
+-- A source file includes its own header first, so the header is checked for the
+-- includes it needs on its own.
+local function source(path)
+  local root = vim.fn.fnamemodify(path, ':r')
+  for _, ext in ipairs(header_exts) do
+    if vim.uv.fs_stat(root .. '.' .. ext) then
+      return namespace('#include "{{name}}.' .. ext .. '"', '')
+    end
+  end
+  return namespace()
+end
+
 local templates = {
   ['*.{h,hh,hpp,hxx}'] = namespace('#pragma once', '', ''),
-  ['*.{cpp,cc,cxx}'] = namespace(),
+  ['*.{cpp,cc,cxx}'] = source,
 }
 
 local function tokens(path)
@@ -42,10 +57,12 @@ for pattern, template in pairs(templates) do
         return
       end
 
-      local values = tokens(vim.api.nvim_buf_get_name(buf))
-      local cursor = { #template, 0 }
+      local path = vim.api.nvim_buf_get_name(buf)
+      local values = tokens(path)
+      local template_lines = type(template) == 'function' and template(path) or template
+      local cursor = { #template_lines, 0 }
       local lines = {}
-      for i, line in ipairs(template) do
+      for i, line in ipairs(template_lines) do
         line = line:gsub('{{(%w+)}}', function(token)
           return values[token]
         end)
