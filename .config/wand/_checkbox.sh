@@ -13,10 +13,12 @@
 
 set -eu
 
+# Each line leads with its key in a hidden tab-delimited field: fzf splits the
+# visible text on whitespace, so the space inside "[ ]" would shift the key over.
 render() {
   while read -r ON KEY DESC; do
     [ "$ON" = 1 ] && MARK='[x]' || MARK='[ ]'
-    printf '%s %-13s %s\n' "$MARK" "$KEY" "$DESC"
+    printf '%s\t%s %-13s %s\n' "$KEY" "$MARK" "$KEY" "$DESC"
   done <"$1"
 }
 
@@ -50,11 +52,12 @@ SELF="$0"
 set +e
 fzf --disabled --no-sort --no-mouse --reverse --info=hidden --height='~40%' \
   --pointer='>' \
+  --delimiter='\t' --with-nth=2.. \
   --prompt="$2" \
   --header="$3" \
   --bind "start:reload(sh \"$SELF\" --render \"$STATE\")" \
-  --bind "tab:transform(sh \"$SELF\" --toggle \"$STATE\" {2})" \
-  --bind "space:transform(sh \"$SELF\" --toggle \"$STATE\" {2})" \
+  --bind "tab:transform(sh \"$SELF\" --toggle \"$STATE\" {1})" \
+  --bind "space:transform(sh \"$SELF\" --toggle \"$STATE\" {1})" \
   --bind 'enter:accept' \
   </dev/null >/dev/null
 RC=$?
