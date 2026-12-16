@@ -17,13 +17,64 @@ end
 
 local header_exts = { 'h', 'hpp', 'hh', 'hxx' }
 
+-- Where clangd and the GCC check (casraf.plugins.cpp) find a project's flags.
+local flag_files = { 'compile_flags.txt', 'compile_commands.json', 'build/compile_commands.json',
+  '.cache/gcc/compile_commands.json' }
+
+-- The -I directories of the nearest project with a flags file, resolved against the
+-- project root.
+local function include_dirs(file)
+  for dir in vim.fs.parents(file) do
+    local dirs = {}
+    for _, name in ipairs(flag_files) do
+      local f = io.open(dir .. '/' .. name)
+      if f then
+        for inc in f:read('*a'):gmatch('%-I[%s",]*([^%s",]+)') do
+          if inc:sub(1, 1) ~= '/' then
+            inc = dir .. '/' .. inc
+          end
+          table.insert(dirs, vim.uv.fs_realpath(inc))
+        end
+        f:close()
+      end
+    end
+    if #dirs > 0 then
+      return dirs
+    end
+  end
+  return {}
+end
+
+-- The path a project includes the header by: relative to the deepest include
+-- directory holding it, else to the nearest src/ or include/ above it, else its name.
+local function include_path(header)
+  header = vim.uv.fs_realpath(header) or header
+  local best
+  for _, dir in ipairs(include_dirs(header)) do
+    if header:sub(1, #dir + 1) == dir .. '/' and (not best or #dir > #best) then
+      best = dir
+    end
+  end
+  if not best then
+    for dir in vim.fs.parents(header) do
+      local base = vim.fs.basename(dir)
+      if base == 'src' or base == 'include' then
+        best = dir
+        break
+      end
+    end
+  end
+  return best and header:sub(#best + 2) or vim.fs.basename(header)
+end
+
 -- A source file includes its own header first, so the header is checked for the
 -- includes it needs on its own.
 local function source(path)
   local root = vim.fn.fnamemodify(path, ':r')
   for _, ext in ipairs(header_exts) do
-    if vim.uv.fs_stat(root .. '.' .. ext) then
-      return namespace('#include "{{name}}.' .. ext .. '"', '')
+    local header = root .. '.' .. ext
+    if vim.uv.fs_stat(header) then
+      return namespace('#include "' .. include_path(header) .. '"', '')
     end
   end
   return namespace()
