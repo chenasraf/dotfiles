@@ -654,6 +654,13 @@ install:
           command: mkdir -p ~/.agent-browser && ln -sfn "$DOTFILES/.agent-browser/config.json" ~/.agent-browser/config.json
           update_command: mkdir -p ~/.agent-browser && ln -sfn "$DOTFILES/.agent-browser/config.json" ~/.agent-browser/config.json
 
+  # Local speech-to-text; generates subtitles for the course viewer.
+  - name: whisper.cpp
+    bin_name: whisper-cli
+    type: brew
+    machines:
+      only: ['m1']
+
   - name: opencode
     type: brew
     enabled: false
