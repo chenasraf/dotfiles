@@ -7,7 +7,6 @@
 source "~/.config/tmux/modules/date.tmux"
 source "~/.config/tmux/modules/dir.tmux"
 # source "~/.config/tmux/modules/online_status.tmux"
-source "~/.config/tmux/modules/pane.tmux"
 source "~/.config/tmux/modules/time.tmux"
 source "~/.config/tmux/modules/zoom.tmux"
 
@@ -25,10 +24,6 @@ set -g status-left ""
 # set -ga status-left "#{E:@catppuccin_status_close}"
 # set -ga status-left "        "
 set -ga status-left "#{E:@catppuccin_status_session}"
-# In an ssh pane this pill only ever reads "ssh", which the host pill on the
-# right already says — and the bytes it costs are what keep the line inside a
-# single write to the terminal.
-set -ga status-left "#{?#{m:ssh*,#{pane_current_command}},,#{E:@catppuccin_status_panecmd}}"
 set -ga status-left "#{E:@catppuccin_status_sessdir}"
 set -ga status-left "#{?window_zoomed_flag,#{E:@catppuccin_status_panezoom},}"
 set -ga status-left "#[fg=#{@thm_surface_0},bg=default]#[noreverse]"
@@ -68,7 +63,11 @@ set -ga "@status_local" "#[fg=#{@thm_surface_0},bg=default]#[noreverse]"
 
 # NOTE Pane Borders
 setw -g pane-border-status bottom
-setw -g pane-border-format ""
+# Claude Code writes its session name into the pane title (behind a status
+# glyph that spins while it works), so a claude pane is labelled by that title
+# rather than by the bare command name.
+set -g "@pane_label" "#{?#{&&:#{==:#{pane_current_command},claude},#{pane_title}},#{pane_title},#{pane_current_command}}"
+setw -g pane-border-format "#{?pane_active,#[fg=#{@thm_crust}#,bg=#{@thm_sky}#,bold],#[fg=#{@thm_overlay_1}]} #{E:@pane_label} "
 setw -g pane-active-border-style "bg=#{@thm_sky},fg=#{@thm_sky}"
 setw -g pane-border-style "fg=#{@thm_surface_0}"
 setw -g pane-border-lines single
