@@ -591,6 +591,8 @@ return {
         end,
       })
 
+      vim.lsp.inlay_hint.enable(true)
+
       -- Configure servers with custom settings
       for server, config in pairs(settings) do
         lsp.config(server, config)
