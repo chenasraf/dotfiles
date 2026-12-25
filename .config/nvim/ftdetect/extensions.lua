@@ -4,6 +4,7 @@ vim.filetype.add({
     md = "markdown",
     mdx = "markdown",
     tmux = "tmux",
+    ["tiled-project"] = "json",
   },
   filename = {
     Brewfile = "ruby",
