@@ -9,7 +9,7 @@ AutoFormatEnabled = true
 
 vim.api.nvim_create_user_command('AutoFormat', function()
   AutoFormatEnabled = not AutoFormatEnabled
-  print('Setting autoformatting to: ' .. tostring(AutoFormatEnabled))
+  print('Auto Formatting: ' .. (AutoFormatEnabled and "On" or "Off"))
 end, {})
 
 return {}
