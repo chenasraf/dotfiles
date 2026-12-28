@@ -1,4 +1,4 @@
-# Nextcloud Deck dates: real local time, with offset
+# Nextcloud Deck dates: `done` goes in UTC
 
 Applies to every Deck board, in every project, whenever a card date is set through the
 Nextcloud MCP tools: `done`, `duedate` and `startdate` on `deck_create_card` /
@@ -11,26 +11,34 @@ Moving a card to the Done stack does not mark it done. Finishing a card means bo
 1. move it to the Done stack (`deck_reorder_card(..., target_stack_id=<done stack>)`), and
 2. set its done time (`deck_update_card(..., done="<timestamp>")`).
 
-## The timestamp comes from `date -Iseconds`
+## `done` is the current time in UTC, with `Z`
 
-Run `date -Iseconds` in Bash right before the call and pass its output verbatim, e.g.
-`2026-12-28T11:50:38+02:00`.
+Deck mishandles timestamps with a non-UTC offset: it keeps the wall-clock time and drops the
+offset, so `11:50:38+02:00` is stored as `11:50:38` UTC and the card shows done two hours in
+the future. The MCP server converts `duedate` and `startdate` to UTC before sending them, but
+passes `done` through untouched, so `done` must already be UTC.
 
-Never write the timestamp yourself. You don't know the current time or the machine's
-timezone, and a guessed value lands on the card hours off:
+Run this right before the call and pass its output verbatim:
 
-- `2026-12-28` (date only) becomes midnight UTC, the wrong time and often the wrong day.
-- `2026-12-28T11:50:38Z` or a value with no offset is read as UTC, shifted by the local
-  offset.
-- A time made up from context (`T00:00:00`, `T12:00:00`) is simply wrong.
+```bash
+date -u +%Y-%m-%dT%H:%M:%SZ
+```
 
-For a `duedate` or `startdate` the user gives ("due Friday at 5"), keep the local offset
-from `date +%z` on the value you build, never `Z`.
+Never write the timestamp yourself — you don't know the current time:
+
+- `date -Iseconds` output (`…+02:00`) → shifted by the local offset.
+- A date with no time (`2026-12-28`) or an invented time (`T00:00:00`) → wrong.
+- A value with no offset or `Z` → read as UTC, so local time lands hours off.
+
+## `duedate` / `startdate`
+
+The server normalizes these to UTC, so a value with the local offset is correct. For a time
+the user gives ("due Friday at 5"), build it with the offset from `date +%z`, e.g.
+`2027-01-01T17:00:00+02:00`. Never attach `Z` to a local wall-clock time.
 
 ## Self-check
 
 1. Moved a card to Done? → did you also set `done`?
-2. Is the date value the literal output of a `date -Iseconds` call made this turn? → if
-   not, run it and use that.
-3. Does the value end in `Z`, or have no time or offset? → wrong; rebuild it with the local
-   offset.
+2. Is `done` the literal output of `date -u +%Y-%m-%dT%H:%M:%SZ` run this turn? → if not, run
+   it and use that.
+3. Does `done` end in `+HH:MM`? → wrong; Deck will shift it. Use the UTC command.
