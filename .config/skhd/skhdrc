@@ -1,0 +1,11 @@
+# Hotkeys Spaceman has no command for. Window management lives in ~/.config/spaceman/config.toml;
+# keep the two free of shared chords.
+
+alt + shift - up   : osascript -e 'set volume output volume ((output volume of (get volume settings)) + 6)'
+alt + shift - down : osascript -e 'set volume output volume ((output volume of (get volume settings)) - 6)'
+
+alt + shift - n : open -a "Obsidian"
+alt + shift - s : open -a "Kamerie"
+alt + shift - t : open -a "Ghostty"
+alt + shift - w : open -a "WhatsApp"
+alt + shift - z : open -a "Zen Browser"

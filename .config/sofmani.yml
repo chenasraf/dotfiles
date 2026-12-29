@@ -413,6 +413,30 @@ install:
           command: exit 1
           update_command: aerospace reload-config
 
+  - name: spaceman
+    type: group
+    platforms: { only: ['macos'] }
+    steps:
+      # Homebrew's bare `spaceman` cask is an unrelated menu-bar Spaces viewer.
+      - name: anomaly-spaceman
+        type: brew
+        opts:
+          cask: true
+      - name: spaceman-config
+        type: shell
+        tags: spaceman-config config spaceman
+        check_installed: '[ "$(readlink ~/Library/Application\ Support/Spaceman/config.toml)" = "$DOTFILES/.config/spaceman/config.toml" ]'
+        check_has_update: '[ "$(readlink ~/Library/Application\ Support/Spaceman/config.toml 2>/dev/null)" != "$DOTFILES/.config/spaceman/config.toml" ]'
+        opts:
+          command: mkdir -p ~/Library/Application\ Support/Spaceman && ln -sfn "$DOTFILES/.config/spaceman/config.toml" ~/Library/Application\ Support/Spaceman/config.toml
+          update_command: mkdir -p ~/Library/Application\ Support/Spaceman && ln -sfn "$DOTFILES/.config/spaceman/config.toml" ~/Library/Application\ Support/Spaceman/config.toml
+      - name: skhd
+        type: brew
+        post_install: skhd --start-service
+        post_update: skhd --restart-service
+        opts:
+          tap: asmvik/formulae
+
   - name: autoraise
     type: brew
     platforms:

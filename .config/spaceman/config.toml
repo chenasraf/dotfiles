@@ -1,0 +1,78 @@
+# Spaceman reads ~/Library/Application Support/Spaceman/config.toml, which the spaceman-config
+# sofmani step links to this file. Spaceman's own saves follow the link, so Settings edits land
+# here too. Keys and app launchers it can't express live in ~/.config/skhd/skhdrc.
+# Reference: https://github.com/anomalyco/spaceman/blob/main/config.example.toml
+version = 1
+
+[settings]
+# AeroSpace's on-focused-monitor-changed = 'move-mouse monitor-lazy-center'.
+mouse_follows_focus = "display"
+layout = "columns"
+
+[settings.gaps]
+inner = 4
+outer = 4
+
+# Built-in defaults already match the AeroSpace bindings for alt-1..9, alt-shift-1..9, alt-hjkl,
+# alt-shift-h/l, alt-slash, alt-minus/equal and alt-tab. Only the chords that differ are bound here.
+[shortcuts.bindings]
+"alt+f" = "fullscreen"
+"alt+shift+f" = "float"
+"ctrl+alt+[" = "switch prev"
+"ctrl+alt+]" = "switch next"
+"alt+shift+r" = "resize width 2560"
+"alt+shift+e" = "resize width 3412"
+"alt+shift+b" = "balance"
+# Spaceman reloads config on its own; the AeroSpace reload chord forces a retile instead.
+"alt+shift+;" = "retile"
+
+# Chat / mail apps always land on workspace 2. AeroSpace's on-window-detected fires for every
+# window, hence windows = "all".
+[[rules]]
+bundle_id = "ch.protonmail.desktop"
+action = "route"
+workspace = 2
+windows = "all"
+
+[[rules]]
+bundle_id = "com.hnc.Discord"
+action = "route"
+workspace = 2
+windows = "all"
+
+[[rules]]
+bundle_id = "com.nextcloud.talk.mac"
+action = "route"
+workspace = 2
+windows = "all"
+
+[[rules]]
+bundle_id = "com.microsoft.Outlook"
+action = "route"
+workspace = 2
+windows = "all"
+
+[[rules]]
+bundle_id = "net.whatsapp.WhatsApp"
+action = "route"
+workspace = 2
+windows = "all"
+
+[[rules]]
+bundle_id = "app.zen-browser.zen"
+title = "Little Zen"
+action = "float"
+
+[[rules]]
+bundle_id = "app.zen-browser.zen"
+action = "route"
+workspace = 1
+
+[[rules]]
+bundle_id = "com.mitchellh.ghostty"
+action = "route"
+workspace = 1
+
+[labs]
+focus_border = true
+window_overlay = true
