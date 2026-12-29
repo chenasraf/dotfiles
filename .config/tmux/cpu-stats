@@ -92,8 +92,8 @@ main() {
   fi
   # A pill opens with the gap that separates it from the one before, so the
   # last one on the line ends on its reading and the bar can cap it.
-  printf '#[fg=%s] #[fg=%s]%s#[fg=%s,bg=%s]%s #[fg=%s,bg=%s] %s%%' \
-    "$bg" "$icon_bg" "$sep" "$crust" "$icon_bg" "$ICON" "$text_fg" "$text_bg" "$reading"
+  printf '#[fg=%s] #[fg=%s]%s#[fg=%s,bg=%s]%s#[fg=%s,bg=%s]▌#[fg=%s]%s%%' \
+    "$bg" "$icon_bg" "$sep" "$crust" "$icon_bg" "$ICON" "$icon_bg" "$text_bg" "$text_fg" "$reading"
 }
 
 main "$@"

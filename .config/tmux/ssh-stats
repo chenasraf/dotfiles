@@ -241,9 +241,9 @@ pill() {
     text_fg=$HIGH_FG text_bg=$HIGH_BG
   fi
   # The label belongs with the icon, on the icon's own colour.
-  printf '#[fg=%s] #[fg=%s]%s#[fg=%s,bg=%s]%s %s#[fg=%s,bg=%s] %s' \
-    "$TEXT_BG" "$color" "$LSEP" "$CRUST" "$color" "$icon" "${label:+$label }" \
-    "$text_fg" "$text_bg" "$text"
+  printf '#[fg=%s] #[fg=%s]%s#[fg=%s,bg=%s]%s%s#[fg=%s,bg=%s]▌#[fg=%s]%s' \
+    "$TEXT_BG" "$color" "$LSEP" "$CRUST" "$color" "$icon" "${label:+ $label}" \
+    "$color" "$text_bg" "$text_fg" "$text"
 }
 
 main() {

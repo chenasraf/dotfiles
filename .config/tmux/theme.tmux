@@ -7,8 +7,13 @@
 source "~/.config/tmux/modules/date.tmux"
 source "~/.config/tmux/modules/dir.tmux"
 # source "~/.config/tmux/modules/online_status.tmux"
+source "~/.config/tmux/modules/session.tmux"
 source "~/.config/tmux/modules/time.tmux"
+source "~/.config/tmux/modules/uptime.tmux"
 source "~/.config/tmux/modules/zoom.tmux"
+
+# Every pill splits its icon from its text with ▌ in the icon's colour over the
+# text's: one cell that leaves half a cell of padding on each side.
 
 set -g status-interval 5
 
@@ -80,14 +85,14 @@ setw -g pane-border-lines single
 
 # NOTE Window Status
 # set -g window-status-format " #I#{?#{!=:#{window_name},Window},: #W,} "
-set -g window-status-format "#[reverse]#I#{?#{!=:#{window_name},Window}, #[noreverse] #W,}#[fg=#{@thm_surface_0},bg=#{@thm_bg}]"
+set -g window-status-format "#[reverse]#I#{?#{!=:#{window_name},Window},#[noreverse]▌#W,}#[fg=#{@thm_surface_0},bg=#{@thm_bg}]"
 set -g window-status-style "bg=#{@thm_surface_0},fg=#{@thm_teal}"
 # set -g window-status-last-style "bg=#{@thm_surface_0},fg=#{@thm_peach}"
 set -g window-status-activity-style "bg=#{@thm_surface_0},fg=#{@thm_red}"
 set -g window-status-bell-style "bg=#{@thm_surface_0},fg=#{@thm_red},bold"
 # set -gF window-status-separator "#[bg=#{@thm_surface_0},fg=#{@thm_overlay_0}]│"
 
-set -g window-status-current-format "#[reverse]#[noreverse]#I#{?#{!=:#{window_name},Window},  #W,}#[bg=#{@thm_surface_0},fg=#{@thm_teal}]"
+set -g window-status-current-format "#[reverse]#[noreverse]#I#{?#{!=:#{window_name},Window}, #W,}#[bg=#{@thm_surface_0},fg=#{@thm_teal}]"
 set -g window-status-current-style "bg=#{@thm_teal},fg=#{@thm_surface_0},bold"
 
 # An ssh pane reports the remote's numbers instead of this machine's, so the

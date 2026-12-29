@@ -27,9 +27,9 @@ main() {
     # A pill opens with the gap that separates it from the one before, so the
     # last one on the line ends on its reading and the bar can cap it.
     # The label belongs with the icon, on the icon's own colour.
-    printf '#[fg=%s] #[fg=%s]%s#[fg=%s,bg=%s]%s %s#[fg=%s,bg=%s] %s%%' \
-      "$bg" "$icon_bg" "$sep" "$crust" "$icon_bg" "$DISK_ICON" "${label:+$label }" \
-      "$text_fg" "$text_bg" "$used"
+    printf '#[fg=%s] #[fg=%s]%s#[fg=%s,bg=%s]%s%s#[fg=%s,bg=%s]▌#[fg=%s]%s%%' \
+      "$bg" "$icon_bg" "$sep" "$crust" "$icon_bg" "$DISK_ICON" "${label:+ $label}" \
+      "$icon_bg" "$text_bg" "$text_fg" "$used"
   done < <("$LIST")
 }
 
