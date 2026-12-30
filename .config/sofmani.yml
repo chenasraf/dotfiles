@@ -99,8 +99,8 @@ install:
     tags: system brew
     # This box runs a shared, multi-user Homebrew: the prefix is owned by
     # root:brew and casraf drives it via brew-group membership. That setup
-    # drifts in three ways that break `brew` for a non-root group member —
-    # heal all three. check_installed is the "healthy?" predicate, so the
+    # drifts in four ways that break `brew` for a non-root group member —
+    # heal all four. check_installed is the "healthy?" predicate, so the
     # command only runs when something has actually drifted.
     machines:
       only: ['spider']
@@ -119,6 +119,9 @@ install:
       if [ -d "$pref/share/zsh/site-functions" ] && [ ! -w "$pref/share/zsh/site-functions" ]; then exit 1; fi
       # brew refuses to write its trust store when it is group/world writable
       if [ -d "$HOME/.homebrew" ] && find "$HOME/.homebrew" -maxdepth 0 -perm /022 | grep -q .; then exit 1; fi
+      # everything must stay in the brew group, and dirs must be g+ws so new
+      # files inherit it; files moved in from a temp dir keep the user's group
+      if find "$pref" -xdev \( ! -group brew -o -type d \( ! -perm -g+s -o ! -perm -g+w \) \) -print -quit | grep -q .; then exit 1; fi
       exit 0
     opts:
       command: |
@@ -132,6 +135,13 @@ install:
           [ -d "$d" ] && [ ! -w "$d" ] && sudo chmod g+w "$d"
         done
         [ -d "$HOME/.homebrew" ] && chmod g-w,o-w "$HOME/.homebrew"
+        # own files need no sudo; only escalate if root-owned ones drifted too
+        find "$pref" -xdev -user "$USER" ! -group brew -exec chgrp -h brew {} +
+        find "$pref" -xdev -user "$USER" -type d \( ! -perm -g+s -o ! -perm -g+w \) -exec chmod g+ws {} +
+        if find "$pref" -xdev ! -user "$USER" \( ! -group brew -o -type d \( ! -perm -g+s -o ! -perm -g+w \) \) -print -quit | grep -q .; then
+          sudo find "$pref" -xdev ! -group brew -exec chgrp -h brew {} +
+          sudo find "$pref" -xdev -type d \( ! -perm -g+s -o ! -perm -g+w \) -exec chmod g+ws {} +
+        fi
         true
 
   # ----------------------------------------------------------------------
