@@ -16,19 +16,57 @@
           1|true|yes|y|on) NC_AIO=1 ;;
         esac
         if [ "$NC_AIO" = 1 ]; then
-          NC_SUDO=sudo
           NC_CONTAINER=nextcloud-aio-nextcloud
         else
-          NC_SUDO=
           NC_VERSION="$(tr -d '\n' < "$HOME/.nc-dev-version" 2>/dev/null)"
           [ -z "$NC_VERSION" ] && NC_VERSION=nextcloud
           NC_CONTAINER="nextcloud-${NC_VERSION}-1"
         fi
       }
-      nc_exec() { nc_target; $NC_SUDO docker exec --user www-data "$NC_CONTAINER" "$@"; }
-      nc_exec_tty() { nc_target; $NC_SUDO docker exec --user www-data -it "$NC_CONTAINER" "$@"; }
-      nc_aio() { sudo docker exec --user www-data nextcloud-aio-nextcloud "$@"; }
-      nc_aio_tty() { sudo docker exec --user www-data -it nextcloud-aio-nextcloud "$@"; }
+
+      # The AIO containers live on one server. There, nxc drives the local docker;
+      # from any other machine every docker call travels over ssh, so the same
+      # command works from either side. Socket access comes from the docker group,
+      # which keeps sudo, and the password prompt it would stall on over ssh, out.
+      NC_AIO_SSH="${NXC_AIO_SSH:-${NXC_NC_SSH:-spider}}"
+      nc_aio_local() {
+        [ "${NC_AIO_FORCE_SSH:-0}" = 1 ] && return 1
+        docker inspect nextcloud-aio-nextcloud >/dev/null 2>&1
+      }
+      # Single-quotes each argument so the remote shell hands it to docker intact.
+      nc_quote() {
+        for _q in "$@"; do
+          printf "'%s' " "$(printf '%s' "$_q" | sed "s/'/'\\\\''/g")"
+        done
+      }
+      # The non-interactive shell ssh opens lacks Homebrew's PATH, where docker lives.
+      nc_aio_ssh() {
+        _ssh_tty="$1"; shift
+        ssh "$_ssh_tty" "$NC_AIO_SSH" \
+          "export PATH=/home/linuxbrew/.linuxbrew/bin:\$PATH; exec docker $(nc_quote "$@")"
+      }
+      nc_aio_docker() { if nc_aio_local; then docker "$@"; else nc_aio_ssh -T "$@"; fi; }
+      nc_aio_docker_tty() { if nc_aio_local; then docker "$@"; else nc_aio_ssh -t "$@"; fi; }
+
+      nc_exec() {
+        nc_target
+        if [ "$NC_AIO" = 1 ]; then
+          nc_aio_docker exec --user www-data "$NC_CONTAINER" "$@"
+        else
+          docker exec --user www-data "$NC_CONTAINER" "$@"
+        fi
+      }
+      nc_exec_tty() {
+        nc_target
+        if [ "$NC_AIO" = 1 ]; then
+          nc_aio_docker_tty exec --user www-data -it "$NC_CONTAINER" "$@"
+        else
+          docker exec --user www-data -it "$NC_CONTAINER" "$@"
+        fi
+      }
+      nc_aio() { nc_aio_docker exec --user www-data nextcloud-aio-nextcloud "$@"; }
+      nc_aio_i() { nc_aio_docker exec -i --user www-data nextcloud-aio-nextcloud "$@"; }
+      nc_aio_tty() { nc_aio_docker_tty exec --user www-data -it nextcloud-aio-nextcloud "$@"; }
 
     # Desktop notification when the command finishes, pulled in with
     # `NC_TASK="nxc ..."; eval "$NC_NOTIFY"` once its arguments check out. wand runs
@@ -39,11 +77,11 @@
       _nc_start=$EPOCHREALTIME
       trap '_nc_rc=$?; (( $+functions[_notify_result] )) && _notify_result $_nc_rc $(( EPOCHREALTIME - _nc_start )) "$NC_TASK"' EXIT
 
-    # Helpers for db-backup, pulled in with `eval "$NC_DB_LIB"`. These reach the
-    # AIO instance over ssh rather than through nc_target: the dumps live on a
-    # drive attached to this machine, so the command only makes sense from here.
+    # Helpers for db-backup, pulled in with `eval "$NC_DB_LIB"`. These always act
+    # on AIO rather than going through nc_target: the dumps live on a drive
+    # attached to this machine, so the command only makes sense from here.
     NC_DB_LIB: |
-      NC_SSH="${NXC_NC_SSH:-spider}"
+      eval "$NC_LIB"
       NC_DB_CONTAINER=nextcloud-aio-database
       NC_APP_CONTAINER=nextcloud-aio-nextcloud
       NC_REDIS_CONTAINER=nextcloud-aio-redis
@@ -53,12 +91,12 @@
       NC_DB_DIR="${NXC_DB_DIR:-/Volumes/2T SSD/Nextcloud-db}"
 
       # psql and pg_dump read their credentials from the database container's own
-      # environment. The remote shell keeps $POSTGRES_* inside single quotes, so
-      # the password is expanded in the container and never reaches a command line
-      # on this machine or on the server.
-      nc_pg() { ssh -n "$NC_SSH" "sudo docker exec $NC_DB_CONTAINER sh -c 'set -o pipefail; $1'"; }
-      nc_pg_stdin() { ssh "$NC_SSH" "sudo docker exec -i $NC_DB_CONTAINER sh -c 'set -o pipefail; $1'"; }
-      nc_occ() { ssh -n "$NC_SSH" "sudo docker exec --user www-data $NC_APP_CONTAINER php occ $*"; }
+      # environment. $POSTGRES_* stays unexpanded until the container's sh reads
+      # it, so the password never reaches a command line on this machine or on
+      # the server.
+      nc_pg() { nc_aio_docker exec "$NC_DB_CONTAINER" sh -c "set -o pipefail; $1" < /dev/null; }
+      nc_pg_stdin() { nc_aio_docker exec -i "$NC_DB_CONTAINER" sh -c "set -o pipefail; $1"; }
+      nc_occ() { nc_aio_docker exec --user www-data "$NC_APP_CONTAINER" php occ "$@" < /dev/null; }
 
       NC_PG_DUMP='PGPASSWORD="$POSTGRES_PASSWORD" pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --no-privileges | gzip -c'
       NC_PG_LOAD='PGPASSWORD="$POSTGRES_PASSWORD" exec psql -v ON_ERROR_STOP=1 -q -o /dev/null --single-transaction -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
@@ -224,16 +262,15 @@ logs:
       description: Pretty-print JSON logs with jq
   cmd: |
     eval "$NC_LIB"
-    nc_target
 
     if [ "$WAND_FLAG_PRETTY" = "true" ]; then
-      $NC_SUDO docker exec --user www-data "$NC_CONTAINER" tail "$@" /var/www/html/data/nextcloud.log \
+      nc_exec tail "$@" /var/www/html/data/nextcloud.log \
         | while IFS= read -r line; do
             printf '%s\n' "$line" | jq -C -c --unbuffered .
             printf '\n'
           done
     else
-      $NC_SUDO docker exec --user www-data "$NC_CONTAINER" tail "$@" /var/www/html/data/nextcloud.log
+      nc_exec tail "$@" /var/www/html/data/nextcloud.log
     fi
 
 debug:
@@ -334,8 +371,8 @@ force-appupdate:
   cmd: |
     eval "$NC_LIB"
     NC_TASK="nxc force-appupdate"; eval "$NC_NOTIFY"
-    INSTANCE_ID=$(nc_aio_tty php occ config:system:get instanceid | tr -d "\n\r")
-    NC_VERSION=$(nc_aio_tty php occ config:system:get version | tr -d "\n\r")
+    INSTANCE_ID=$(nc_aio php occ config:system:get instanceid | tr -d "\n\r")
+    NC_VERSION=$(nc_aio php occ config:system:get version | tr -d "\n\r")
     if [ -z "$NC_VERSION" ]; then
       echo "Failed to detect Nextcloud version" >&2
       exit 1
@@ -343,9 +380,11 @@ force-appupdate:
     # Platform endpoint expects MAJOR.0.0 (matches Nextcloud's own AppFetcher)
     NC_MAJOR="${NC_VERSION%%.*}"
     PLATFORM_VERSION="${NC_MAJOR}.0.0"
+    # The path is inside the Nextcloud container, where www-data owns it; working
+    # there needs no root on the host and leaves the file with the right owner.
     APPSTORE_DIR="/mnt/ncdata/appdata_${INSTANCE_ID}/appstore"
     APPS_JSON="${APPSTORE_DIR}/apps.json"
-    mv "$APPS_JSON" "${APPS_JSON}.bk"
+    nc_aio mv "$APPS_JSON" "${APPS_JSON}.bk"
     URL="https://apps.nextcloud.com/api/v1/platform/${PLATFORM_VERSION}/apps.json"
     echo "Downloading appstore apps.json for NC ${NC_VERSION} (platform ${PLATFORM_VERSION})..."
     # Use a cache-busting query string and no-cache header to defeat any
@@ -355,7 +394,7 @@ force-appupdate:
         "${URL}?_=$(date +%s)" -o "$TMP_JSON"; then
       echo "Failed to download apps.json. Restoring backup."
       rm -f "$TMP_JSON"
-      mv "${APPS_JSON}.bk" "$APPS_JSON"
+      nc_aio mv "${APPS_JSON}.bk" "$APPS_JSON"
       exit 1
     fi
     # Wrap in NC's AppFetcher format with a far-future timestamp (1 week)
@@ -363,9 +402,9 @@ force-appupdate:
     FUTURE_TS=$(( $(date +%s) + 604800 ))
     jq -n --argjson ts "$FUTURE_TS" --arg ver "$PLATFORM_VERSION" \
       --slurpfile data "$TMP_JSON" \
-      '{ timestamp: $ts, data: $data[0], ncversion: $ver }' > "$APPS_JSON"
+      '{ timestamp: $ts, data: $data[0], ncversion: $ver }' \
+      | nc_aio_i sh -c 'cat > "$1"' sh "$APPS_JSON"
     rm -f "$TMP_JSON"
-    chown www-data:www-data "$APPS_JSON"
 
 latest-version:
   description: Get the latest version of a Nextcloud app from the cached apps.json
@@ -445,7 +484,7 @@ db-backup:
     nc_db_dir || exit 1
     OUT="$NC_DB_DIR/nextcloud-db-$(date +%Y%m%d-%H%M%S).sql.gz"
 
-    echo "==> Dumping $NC_SSH:$NC_DB_CONTAINER"
+    echo "==> Dumping $NC_AIO_SSH:$NC_DB_CONTAINER"
     nc_db_dump_to "$OUT" || exit 1
     echo "Wrote $OUT ($(du -h "$OUT" | cut -f1 | tr -d ' '))"
 
@@ -505,7 +544,8 @@ db-backup:
 
         # Redis caches rows and file locks from the database that was just replaced.
         echo "==> Flushing the Redis cache"
-        ssh -n "$NC_SSH" "sudo docker exec $NC_REDIS_CONTAINER sh -c 'redis-cli -a \"\$REDIS_HOST_PASSWORD\" --no-auth-warning FLUSHALL'" \
+        nc_aio_docker exec "$NC_REDIS_CONTAINER" \
+          sh -c 'redis-cli -a "$REDIS_HOST_PASSWORD" --no-auth-warning FLUSHALL' < /dev/null \
           || echo "Warning: could not flush Redis." >&2
 
         nc_occ maintenance:mode --off
@@ -1054,11 +1094,13 @@ db-proxy:
     start:
       description: Start a local proxy to the Nextcloud AIO database container
       env:
-        NC_CFG_PATH: /var/lib/docker/volumes/nextcloud_aio_nextcloud/_data/config/config.php
         NC_DB_CONTAINER: nextcloud-aio-database
         NC_PROXY_NAME: nc-db-proxy
       cmd: |
+        eval "$NC_LIB"
         DBTYPE="" DBHOST_RAW="" DBUSER="" DBPASS="" DBNAME=""
+        # config.php is read from inside the Nextcloud container, which can always
+        # see it, rather than off the host volume, which only root can.
         while IFS='=' read -r k v; do
           case "$k" in
             dbtype) DBTYPE="$v" ;;
@@ -1068,11 +1110,11 @@ db-proxy:
             dbname) DBNAME="$v" ;;
           esac
         done <<EOF
-        $(sudo awk '/dbtype|dbname|dbuser|dbpassword|dbhost/ { gsub(/[ ,'\'';\t]/,""); gsub(/=>/,"="); print }' "$NC_CFG_PATH")
+        $(nc_aio php -r 'include "config/config.php"; foreach (["dbtype", "dbhost", "dbuser", "dbpassword", "dbname"] as $k) echo $k, "=", $CONFIG[$k] ?? "", "\n";')
         EOF
 
         if [ -z "$DBTYPE" ] || [ -z "$DBHOST_RAW" ] || [ -z "$DBUSER" ] || [ -z "$DBPASS" ] || [ -z "$DBNAME" ]; then
-          echo "Failed to read DB settings from $NC_CFG_PATH" >&2
+          echo "Failed to read DB settings from config/config.php" >&2
           exit 1
         fi
 
@@ -1090,18 +1132,18 @@ db-proxy:
 
         if [ "$DBPORT" = "5432" ]; then LOCALPORT=55432; else LOCALPORT=53306; fi
 
-        if ! docker inspect "$NC_DB_CONTAINER" >/dev/null 2>&1; then
+        if ! nc_aio_docker inspect "$NC_DB_CONTAINER" >/dev/null 2>&1; then
           echo "Container $NC_DB_CONTAINER not found." >&2
           exit 1
         fi
-        NET=$(docker inspect -f '{{range $k, $_ := .NetworkSettings.Networks}}{{println $k}}{{end}}' "$NC_DB_CONTAINER" | head -n1)
+        NET=$(nc_aio_docker inspect -f '{{range $k, $_ := .NetworkSettings.Networks}}{{println $k}}{{end}}' "$NC_DB_CONTAINER" | head -n1)
         if [ -z "$NET" ]; then
           echo "Could not determine Docker network for $NC_DB_CONTAINER." >&2
           exit 1
         fi
 
-        docker rm -f "$NC_PROXY_NAME" >/dev/null 2>&1 || true
-        if ! docker run -d --rm --name "$NC_PROXY_NAME" --network "$NET" \
+        nc_aio_docker rm -f "$NC_PROXY_NAME" >/dev/null 2>&1 || true
+        if ! nc_aio_docker run -d --rm --name "$NC_PROXY_NAME" --network "$NET" \
           -p "127.0.0.1:${LOCALPORT}:${DBPORT}" \
           alpine/socat \
           "tcp-listen:${DBPORT},fork,reuseaddr" "tcp:${INTERNAL_HOST}:${DBPORT}" >/dev/null; then
@@ -1109,12 +1151,26 @@ db-proxy:
           exit 1
         fi
 
+        # Off the server the proxy listens on the server's loopback, so an ssh
+        # tunnel brings that port to the same number here.
+        VIA=""
+        if ! nc_aio_local; then
+          TUNNEL="127.0.0.1:${LOCALPORT}:127.0.0.1:${LOCALPORT}"
+          pkill -f -- "-L $TUNNEL" 2>/dev/null
+          if ! ssh -f -N -o ExitOnForwardFailure=yes -L "$TUNNEL" "$NC_AIO_SSH"; then
+            echo "Failed to open the ssh tunnel to $NC_AIO_SSH." >&2
+            nc_aio_docker rm -f "$NC_PROXY_NAME" >/dev/null 2>&1
+            exit 1
+          fi
+          VIA=", tunnelled from $NC_AIO_SSH"
+        fi
+
         if [ "$SCHEME" = "postgres" ]; then
           URI="postgres://${DBUSER}:${DBPASS}@127.0.0.1:${LOCALPORT}/${DBNAME}?sslmode=disable"
         else
           URI="mysql://${DBUSER}:${DBPASS}@127.0.0.1:${LOCALPORT}/${DBNAME}"
         fi
-        echo "Proxy up: 127.0.0.1:${LOCALPORT} -> ${INTERNAL_HOST}:${DBPORT} (network: ${NET})"
+        echo "Proxy up: 127.0.0.1:${LOCALPORT} -> ${INTERNAL_HOST}:${DBPORT} (network: ${NET}${VIA})"
         echo "LazySQL connection URI:"
         echo "  ${URI}"
         echo
@@ -1125,7 +1181,11 @@ db-proxy:
       env:
         NC_PROXY_NAME: nc-db-proxy
       cmd: |
-        if docker rm -f "$NC_PROXY_NAME" >/dev/null 2>&1; then
+        eval "$NC_LIB"
+        for _port in 55432 53306; do
+          pkill -f -- "-L 127.0.0.1:${_port}:127.0.0.1:${_port}" 2>/dev/null
+        done
+        if nc_aio_docker rm -f "$NC_PROXY_NAME" >/dev/null 2>&1; then
           echo "Proxy stopped."
         else
           echo "No proxy running."
@@ -1133,7 +1193,8 @@ db-proxy:
 unlock-files:
   description: Clear dangling file locks
   cmd: |
-    sudo docker exec nextcloud-aio-redis sh -c 'redis-cli -a "$REDIS_HOST_PASSWORD" --scan --pattern "*lockfiles*" | xargs redis-cli -a "$REDIS_HOST_PASSWORD" del'
+    eval "$NC_LIB"
+    nc_aio_docker exec nextcloud-aio-redis sh -c 'redis-cli -a "$REDIS_HOST_PASSWORD" --scan --pattern "*lockfiles*" | xargs redis-cli -a "$REDIS_HOST_PASSWORD" del'
 
 aio-login:
   description: Print a pre-authenticated URL for the AIO interface
@@ -1142,25 +1203,21 @@ aio-login:
     remote:
       alias: r
       type: bool
-      description: Read the token over SSH instead of from the local Docker daemon
+      description: Read the token over SSH even where the AIO containers run locally
   env:
     NC_AIO_MASTER: nextcloud-aio-mastercontainer
     NC_AIO_CONFIG: /mnt/docker-aio-config/data/configuration.json
-    NC_AIO_SSH: spider
   cmd: |
+    eval "$NC_LIB"
+    [ "$WAND_FLAG_REMOTE" = "true" ] && NC_AIO_FORCE_SSH=1
     # AIO blocks the password login on :8080 for as long as Nextcloud is running and
     # expects the token handoff from Nextcloud's admin settings instead. That handoff
     # comes from the bundled nextcloud-aio app, which Nextcloud disables on a major
     # upgrade whenever the app's declared max-version lags behind the server. The
     # mastercontainer's own token still opens a session, so read it straight from there.
-    if [ "$WAND_FLAG_REMOTE" = "true" ]; then
-      CFG="$(ssh "$NC_AIO_SSH" "sudo docker exec $NC_AIO_MASTER cat $NC_AIO_CONFIG")"
-    else
-      CFG="$(sudo docker exec "$NC_AIO_MASTER" cat "$NC_AIO_CONFIG")"
-    fi
+    CFG="$(nc_aio_docker exec "$NC_AIO_MASTER" cat "$NC_AIO_CONFIG")"
     if [ -z "$CFG" ]; then
       echo "Could not read $NC_AIO_CONFIG from $NC_AIO_MASTER." >&2
-      echo "Running this off the server? Add --remote to go via ssh $NC_AIO_SSH." >&2
       exit 1
     fi
 
