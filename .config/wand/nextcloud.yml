@@ -540,6 +540,9 @@ upload:
       echo "Files whose remote copy is the same size are skipped (--force overrides)." >&2
       echo "Files above NXC_CHUNK_MB (default 32) MiB go up in chunks, and an" >&2
       echo "interrupted run continues from the last chunk the server kept." >&2
+      echo "A request that hits a lock (423), a busy server (429/5xx) or a dropped" >&2
+      echo "connection is retried NXC_RETRIES (default 5) times, waiting" >&2
+      echo "NXC_RETRY_DELAY (default 2) seconds and doubling each time, up to 60." >&2
       echo >&2
       echo "--exclude / -x takes glob patterns, comma-separated. An entry is left" >&2
       echo "out when any one of them matches it." >&2
@@ -654,6 +657,42 @@ upload:
     PROGRESS="-s"
     [ -t 2 ] && PROGRESS="--progress-bar"
     dav_put() { curl -S $PROGRESS --globoff -u "$DAV_USER:$DAV_PASS" "$@"; }
+
+    # Runs a curl command that prints its status code, again with a doubling delay
+    # while the failure is one that waiting can fix, and prints the final code.
+    # 423 is a lock another request on the same path still holds — the server's
+    # own scanners and preview jobs take them on freshly uploaded neighbours —
+    # and 429/5xx and dropped connections are the server or network shedding
+    # load. Any other code is final and goes back to the caller unchanged.
+    dav_retry() {
+      _rt_label="$1"; shift
+      _rt_try=0
+      _rt_delay="$RETRY_DELAY"
+      while : ; do
+        _rt_code=$("$@")
+        _rt_rc=$?
+        if [ "$_rt_rc" -eq 0 ]; then
+          case "$_rt_code" in
+            423|429|500|502|503|504) _rt_why="HTTP $_rt_code" ;;
+            *) printf '%s' "$_rt_code"; return 0 ;;
+          esac
+        else
+          case "$_rt_rc" in
+            6|7|18|28|35|52|55|56) _rt_why="curl exit $_rt_rc" ;;
+            *) echo "$_rt_label failed (curl exit $_rt_rc)" >&2; return 1 ;;
+          esac
+        fi
+        if [ "$_rt_try" -ge "$RETRIES" ]; then
+          echo "$_rt_label failed ($_rt_why) after $((_rt_try + 1)) attempts" >&2
+          return 1
+        fi
+        _rt_try=$((_rt_try + 1))
+        echo "$_rt_label: $_rt_why, retry $_rt_try/$RETRIES in ${_rt_delay}s" >&2
+        sleep "$_rt_delay"
+        _rt_delay=$((_rt_delay * 2))
+        [ "$_rt_delay" -gt "$RETRY_MAX_DELAY" ] && _rt_delay=$RETRY_MAX_DELAY
+      done
+    }
 
     # One-line progress for the phases that finish no file, so a large tree does
     # not sit silent while it is scanned and its folders are created. stderr, so
@@ -803,9 +842,8 @@ upload:
     }
 
     put_simple() {
-      _code=$(dav_put -o /dev/null -w '%{http_code}' -H "X-OC-Mtime: $3" \
-        -T "$1" "$DAV_ROOT/$(urlenc "$2")") \
-        || { echo "PUT $2 failed (curl exit $?)" >&2; return 1; }
+      _code=$(dav_retry "PUT $2" dav_put -o /dev/null -w '%{http_code}' -H "X-OC-Mtime: $3" \
+        -T "$1" "$DAV_ROOT/$(urlenc "$2")") || return 1
       case "$_code" in
         201|204) ;;
         *) echo "PUT $2 failed (HTTP $_code)" >&2; return 1 ;;
@@ -843,8 +881,8 @@ upload:
         dd if="$_src" of="$CHUNK_TMP" bs=1048576 skip=$((_i * CHUNK_MB)) count="$CHUNK_MB" 2>/dev/null \
           || { echo "Reading chunk $_n of $_src failed" >&2; return 1; }
         printf '  chunk %s/%s\n' "$_n" "$_count"
-        _code=$(dav_put -o /dev/null -w '%{http_code}' -T "$CHUNK_TMP" "$_sess/$_name") \
-          || { echo "PUT chunk $_n of $_rem failed (curl exit $?)" >&2; return 1; }
+        _code=$(dav_retry "PUT chunk $_n of $_rem" \
+          dav_put -o /dev/null -w '%{http_code}' -T "$CHUNK_TMP" "$_sess/$_name") || return 1
         case "$_code" in
           201|204) ;;
           *) echo "PUT chunk $_n of $_rem failed (HTTP $_code)" >&2; return 1 ;;
@@ -852,9 +890,12 @@ upload:
         _i=$_n
       done
 
-      _code=$(dav -o /dev/null -w '%{http_code}' -X MOVE -H "Destination: $_dest" \
-        -H "OC-Total-Length: $_fsize" -H "X-OC-Mtime: $_mtime" "$_sess/.file") \
-        || { echo "MOVE $_rem failed (curl exit $?)" >&2; return 1; }
+      _code=$(dav_retry "MOVE $_rem" dav -o /dev/null -w '%{http_code}' -X MOVE \
+        -H "Destination: $_dest" -H "OC-Total-Length: $_fsize" -H "X-OC-Mtime: $_mtime" \
+        "$_sess/.file") || return 1
+      # A MOVE whose response was lost can still have assembled the file, and the
+      # retry then finds the session gone. The file at full size means it landed.
+      [ "$_code" = 404 ] && [ "$(remote_size "$_rem")" = "$_fsize" ] && _code=201
       case "$_code" in
         201|204) ;;
         *) echo "MOVE $_rem failed (HTTP $_code)" >&2; return 1 ;;
@@ -942,6 +983,9 @@ upload:
 
     CHUNK_MB="${NXC_CHUNK_MB:-32}"
     CHUNK_SIZE=$((CHUNK_MB * 1048576))
+    RETRIES="${NXC_RETRIES:-5}"
+    RETRY_DELAY="${NXC_RETRY_DELAY:-2}"
+    RETRY_MAX_DELAY=60
     UPLOADED=0
     SKIPPED=0
     TMP="$(mktemp)"
