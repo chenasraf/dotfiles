@@ -73,6 +73,11 @@ bundle_id = "com.mitchellh.ghostty"
 action = "route"
 workspace = 1
 
+[[rules]]
+bundle_id = "com.kamerie.client"
+action = "route"
+workspace = 1
+
 [labs]
 focus_border = true
 window_overlay = true
