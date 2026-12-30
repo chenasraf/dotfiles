@@ -30,4 +30,5 @@ CLAUDE\.md
 \.eslintignore
 \.shellcheckrc
 \.config/direnv/lib
+^/\.config/tmux/plugins
 \.claude/project-skills
