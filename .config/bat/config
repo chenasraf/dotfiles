@@ -1,0 +1,3 @@
+# Wheel scrolling inside tmux: tmux forwards the wheel only to apps that ask for
+# mouse input. The cost is that selecting text in the pager needs shift-drag.
+--pager="less -RF --mouse --wheel-lines=3"
