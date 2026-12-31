@@ -11,6 +11,9 @@
 #   adb-wifi phone|watch -w 60    the same, waiting up to 60s for it to appear
 #   adb-wifi list                 list connected devices with their kind and model
 #   adb-wifi pair                 pair with a device showing "Pair device with pairing code"
+#   adb-wifi install phone|watch APK [-w 60]
+#                                 connect and reinstall APK over the installed app, keeping its
+#                                 data (sign-ins, settings); never uninstalls
 #
 # For scripts:  ANDROID_SERIAL=$(adb-wifi phone -w 120) adb install -r app.apk
 set -euo pipefail
@@ -107,6 +110,53 @@ pair() {
   list
 }
 
+# Connects and prints the serial of the first device of kind $1, waiting up to $2 seconds;
+# explains on stderr why none was found.
+resolve() {
+  local kind=$1 deadline=$((SECONDS + $2)) addrs addr
+  while true; do
+    connect_announced
+    find_kind "$kind" && return 0
+    ((SECONDS >= deadline)) && break
+    sleep 3
+  done
+  addrs=$(announced _adb-tls-connect)
+  for addr in $addrs; do
+    # The device answers on TCP but adb can't reach it: the adb server was started by a
+    # process macOS denies local-network access (e.g. a sandboxed agent shell), and every
+    # client shares that server.
+    if nc -z -G 2 "${addr%:*}" "${addr##*:}" 2>/dev/null; then
+      die "$addr answers, but the adb server can't reach the local network — run 'adb kill-server' and retry from your terminal"
+    fi
+  done
+  if [[ -n $addrs ]]; then
+    die "no $kind connected: a device is announced but not answering — wake and unlock it, then rerun (or pass -w 60)"
+  fi
+  die "no $kind found: turn on Settings → Developer options → Wireless debugging on it (same network as this machine)"
+}
+
+# Reinstalls $3 on the $1 over what is there, so the app keeps its data. `flutter install`
+# uninstalls first and wipes it; a failed in-place install is reported, never retried by
+# uninstalling, since that would lose the same data.
+install_apk() {
+  local kind=$1 wait=$2 apk=$3 serial out
+  [[ -f $apk ]] || die "no such APK: $apk"
+  serial=$(resolve "$kind" "$wait")
+  echo "installing $(basename "$apk") on the $kind ($serial), keeping its data"
+  if out=$(adb -s "$serial" install -r "$apk" 2>&1); then
+    echo "$out" | tail -1
+    return
+  fi
+  echo "$out" >&2
+  case $out in
+    *INSTALL_FAILED_UPDATE_INCOMPATIBLE*)
+      die 'the installed app is signed with a different key (e.g. debug over release): only uninstalling fixes that, and it wipes the app'"'"'s data — do it by hand if that is fine' ;;
+    *INSTALL_FAILED_VERSION_DOWNGRADE*)
+      die 'the APK is older than the installed app: rebuild with a higher version code, or uninstall by hand (wipes the app'"'"'s data)' ;;
+    *) die 'install failed (see above)' ;;
+  esac
+}
+
 cmd=${1:-}
 case $cmd in
   '')
@@ -124,27 +174,22 @@ case $cmd in
         *) die "unknown option $1" ;;
       esac
     done
-    deadline=$((SECONDS + wait))
-    while true; do
-      connect_announced
-      find_kind "$cmd" && exit 0
-      ((SECONDS >= deadline)) && break
-      sleep 3
-    done
-    addrs=$(announced _adb-tls-connect)
-    for addr in $addrs; do
-      # The device answers on TCP but adb can't reach it: the adb server was started by a
-      # process macOS denies local-network access (e.g. a sandboxed agent shell), and every
-      # client shares that server.
-      if nc -z -G 2 "${addr%:*}" "${addr##*:}" 2>/dev/null; then
-        die "$addr answers, but the adb server can't reach the local network — run 'adb kill-server' and retry from your terminal"
-      fi
-    done
-    if [[ -n $addrs ]]; then
-      die "no $cmd connected: a device is announced but not answering — wake and unlock it, then rerun (or pass -w 60)"
-    fi
-    die "no $cmd found: turn on Settings → Developer options → Wireless debugging on it (same network as this machine)"
+    resolve "$cmd" "$wait"
     ;;
-  -h | --help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
+  install)
+    shift
+    kind='' apk='' wait=0
+    while [[ $# -gt 0 ]]; do
+      case $1 in
+        -w | --wait) wait=${2:?--wait needs seconds}; shift 2 ;;
+        phone | watch) kind=$1; shift ;;
+        -*) die "unknown option $1" ;;
+        *) apk=$1; shift ;;
+      esac
+    done
+    [[ -n $kind && -n $apk ]] || die 'usage: adb-wifi install phone|watch APK [-w seconds]'
+    install_apk "$kind" "$wait" "$apk"
+    ;;
+  -h | --help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command $cmd (try --help)" ;;
 esac

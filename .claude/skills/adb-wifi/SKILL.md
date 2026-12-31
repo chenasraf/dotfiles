@@ -22,6 +22,7 @@ adb-wifi phone              # connect, print the phone's serial (exit 1 if none)
 adb-wifi watch -w 60        # the same for the watch, waiting up to 60s for it to appear
 adb-wifi list               # list connected devices only
 adb-wifi pair               # pair a new device (interactive 6-digit code: the user runs it)
+adb-wifi install phone APK  # reinstall APK over the app on the phone, keeping its data
 ```
 
 ## The adb server must not be started from the agent's shell
@@ -48,12 +49,29 @@ terminal. If adb stays broken after that, a reboot of the Mac fixes it.
 
 ## Using a device
 
+### Installing keeps the app's data
+
+Install with `adb-wifi install phone|watch <apk> [-w 60]`. It reinstalls over the installed app
+(`adb install -r`), so sign-ins and settings survive. Never put a build on a device with
+`flutter install` (or a `make` target that wraps it): it uninstalls the app first and wipes its
+data. Build the APK with the project's build target, then install it with `adb-wifi install`.
+
+When the in-place install fails, `adb-wifi install` says why and stops; it never uninstalls.
+Relay the reason and leave the choice to the user:
+
+- **signed with a different key** (a debug build over a release one, or the reverse): only
+  uninstalling fixes it, and that wipes the app's data. Build the same kind as the installed one
+  instead, or ask before uninstalling.
+- **older than the installed app**: rebuild with a higher version code, or ask before
+  uninstalling.
+
+### Everything else
+
 Resolve the serial with `adb-wifi`, then pin every command to it with `-s` or `ANDROID_SERIAL`;
 with both devices connected, a bare `adb` command fails with "more than one device".
 
 ```bash
 phone=$(adb-wifi phone -w 60)
-adb -s "$phone" install -r build/app/outputs/flutter-apk/app-release.apk
 adb -s "$phone" logcat -d -t 300 '*:W'                      # recent warnings and errors
 adb -s "$phone" exec-out screencap -p > <scratchpad>/phone.png  # then Read the image
 adb -s "$phone" shell monkey -p <package> -c android.intent.category.LAUNCHER 1   # launch
@@ -62,7 +80,7 @@ flutter run -d "$phone"
 
 Use the session's scratchpad directory for screenshots. Projects may wrap this already (for
 example `tool/push.sh` in time_track builds and installs to phone and watch through `adb-wifi`);
-prefer the project's script when one exists.
+prefer the project's script when one exists, unless it installs with `flutter install`.
 
 ## When no device is found
 
