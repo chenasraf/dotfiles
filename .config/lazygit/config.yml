@@ -44,6 +44,7 @@ gui:
   skipNoStagedFilesWarning: false
   showListFooter: true
   showFileTree: true
+  separateStagedAndUnstagedFiles: false
   showRandomTip: true
   showCommandLog: true
   showBottomLine: true
@@ -69,11 +70,14 @@ git:
   mainBranches:
     - master
     - main
-  skipHookPrefix: WIP
+  skipHookPrefixes:
+    - WIP
   autoFetch: true
   autoRefresh: true
   fetchAll: true
-  branchLogCmd: git log --graph --color=always --abbrev-commit --decorate --date=relative --pretty=medium {{branchName}} --
+  branchLogs:
+    - customLogCommand: git log --graph --color=always --abbrev-commit --decorate --date=relative --pretty=medium {{branchName}} --
+    - {}
   overrideGpg: true
   disableForcePushing: false
   commitPrefixes: {}
@@ -83,8 +87,9 @@ git:
     showGraph: when-maximised
     showWholeGraph: false
   diffContextSize: 3
-  allBranchesLogCmds:
-    - git log --graph --all --color=always --abbrev-commit --decorate --date=relative  --pretty=medium
+  allBranchesLogs:
+    - customLogCommand: git log --graph --all --color=always --abbrev-commit --decorate --date=relative  --pretty=medium
+    - {}
   ignoreWhitespaceInDiffView: true
 update:
   method: prompt
@@ -96,27 +101,20 @@ confirmOnQuit: false
 quitOnTopLevelReturn: false
 keybinding:
   universal:
-    quit: q
-    quit-alt1: <c-c>
+    quit: [q, <c-c>]
     return: <esc>
     quitWithoutChangingDirectory: Q
     togglePanel: <tab>
-    prevItem: <up>
-    nextItem: <down>
-    prevItem-alt: k
-    nextItem-alt: j
+    prevItem: [<up>, k]
+    nextItem: [<down>, j]
     prevPage: ","
     nextPage: .
     scrollLeft: H
     scrollRight: L
-    gotoTop: <
-    gotoBottom: ">"
-    prevBlock: <left>
-    nextBlock: <right>
-    prevBlock-alt: h
-    nextBlock-alt: l
-    nextBlock-alt2: <tab>
-    prevBlock-alt2: <backtab>
+    gotoTop: [<, <home>]
+    gotoBottom: [">", <end>]
+    prevBlock: [<left>, h, <backtab>]
+    nextBlock: [<right>, l, <tab>]
     jumpToBlock:
       - "1"
       - "2"
@@ -131,20 +129,15 @@ keybinding:
     select: <space>
     goInto: <enter>
     confirm: <enter>
-    confirmInEditor: <a-enter>
     # tmux doesn't pass on lazygit's kitty keyboard request, so alt+enter arrives as legacy
     # ESC CR, which lazygit decodes as alt+ctrl+m
-    confirmInEditor-alt: <alt+ctrl+m>
+    confirmInEditor: [<a-enter>, <alt+ctrl+m>]
     remove: d
     new: "n"
     edit: e
     openFile: o
-    scrollUpMain: <pgup>
-    scrollDownMain: <pgdown>
-    scrollUpMain-alt1: K
-    scrollDownMain-alt1: J
-    scrollUpMain-alt2: <c-u>
-    scrollDownMain-alt2: <c-d>
+    scrollUpMain: [<pgup>, K, <c-u>]
+    scrollDownMain: [<pgdown>, J, <c-d>]
     executeShellCommand: ":"
     createRebaseOptionsMenu: m
     pushFiles: P
@@ -158,8 +151,7 @@ keybinding:
     undo: z
     redo: <c-z>
     filteringMenu: <c-s>
-    diffingMenu: W
-    diffingMenu-alt: <c-e>
+    diffingMenu: [W, <c-e>]
     copyToClipboard: <c-o>
     openRecentRepos: <c-r>
     submitEditorText: <enter>
@@ -268,12 +260,7 @@ customCommands:
           - name: "Open File"
             value: "file"
     command: >-
-      lazygit-open
-      {{.Form.action | quote}}
-      {{if .SelectedFile}}{{.SelectedFile.Name | quote}}{{end}}
-      {{if .SelectedRemoteBranch}}{{.SelectedRemoteBranch.Name | quote}}{{end}}
-      {{if .SelectedLocalBranch}}{{.SelectedLocalBranch.Name | quote}}{{end}}
-      {{if .SelectedCommit}}{{.SelectedCommit.Sha | quote}}{{end}}
+      lazygit-open {{.Form.action | quote}} {{if .SelectedFile}}{{.SelectedFile.Name | quote}}{{end}} {{if .SelectedRemoteBranch}}{{.SelectedRemoteBranch.Name | quote}}{{end}} {{if .SelectedLocalBranch}}{{.SelectedLocalBranch.Name | quote}}{{end}} {{if .SelectedCommit}}{{.SelectedCommit.Sha | quote}}{{end}}
     loadingText: "Opening..."
 services: {}
 notARepository: prompt
