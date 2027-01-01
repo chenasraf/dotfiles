@@ -466,6 +466,11 @@ install:
   - name: catimg
     type: brew
 
+  # snacks.image (nvim) converts non-PNG images with magick before drawing them
+  - name: imagemagick
+    type: brew
+    bin_name: magick
+
   - name: lolcat
     type: brew
 
