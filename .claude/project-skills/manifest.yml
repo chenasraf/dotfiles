@@ -11,5 +11,8 @@ pantry:
   release-notes:
     - ~/Dev/pantry-flutter
     - ~/Dev/nextcloud-apps/pantry
+    - ~/Dev/jukebox-flutter
+    - ~/Dev/nextcloud-apps/jukebox
   release:
     - ~/Dev/pantry-flutter
+    - ~/Dev/jukebox-flutter
