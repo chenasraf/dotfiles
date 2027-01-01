@@ -466,10 +466,15 @@ install:
   - name: catimg
     type: brew
 
-  # snacks.image (nvim) converts non-PNG images with magick before drawing them
+  # snacks.image (nvim) and imgview convert non-PNG images with magick before drawing them
   - name: imagemagick
     type: brew
     bin_name: magick
+
+  # imgview renders SVGs with rsvg-convert; ImageMagick's SVG support aborts
+  - name: librsvg
+    type: brew
+    bin_name: rsvg-convert
 
   - name: lolcat
     type: brew

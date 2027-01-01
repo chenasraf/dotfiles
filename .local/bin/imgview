@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""Print images inline at full resolution in a kitty-graphics terminal (Ghostty, kitty),
+in or out of tmux.
+
+Each image is scaled down to fit the terminal (never up) and printed where the cursor
+is, like catimg but with real pixels. Images are drawn through unicode placeholders:
+the terminal paints the picture over ordinary text cells, so the image scrolls with the
+output and survives tmux window and pane switches.
+"""
+
+import base64
+import fcntl
+import os
+import random
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+
+USAGE = "usage: imgview FILE..."
+
+# Row/column markers for unicode placeholders, from the kitty graphics protocol spec
+# (rowcolumn-diacritics.txt). The n-th entry marks row or column n.
+DIACRITICS = [int(h, 16) for h in (
+    "0305,030D,030E,0310,0312,033D,033E,033F,0346,034A,034B,034C,0350,0351,0352,0357,"
+    "035B,0363,0364,0365,0366,0367,0368,0369,036A,036B,036C,036D,036E,036F,0483,0484,"
+    "0485,0486,0487,0592,0593,0594,0595,0597,0598,0599,059C,059D,059E,059F,05A0,05A1,"
+    "05A8,05A9,05AB,05AC,05AF,05C4,0610,0611,0612,0613,0614,0615,0616,0617,0657,0658,"
+    "0659,065A,065B,065D,065E,06D6,06D7,06D8,06D9,06DA,06DB,06DC,06DF,06E0,06E1,06E2,"
+    "06E4,06E7,06E8,06EB,06EC,0730,0732,0733,0735,0736,073A,073D,073F,0740,0741,0743,"
+    "0745,0747,0749,074A,07EB,07EC,07ED,07EE,07EF,07F0,07F1,07F3,0816,0817,0818,0819,"
+    "081B,081C,081D,081E,081F,0820,0821,0822,0823,0825,0826,0827,0829,082A,082B,082C,"
+    "082D,0951,0953,0954,0F82,0F83,0F86,0F87,135D,135E,135F,17DD,193A,1A17,1A75,1A76,"
+    "1A77,1A78,1A79,1A7A,1A7B,1A7C,1B6B,1B6D,1B6E,1B6F,1B70,1B71,1B72,1B73,1CD0,1CD1,"
+    "1CD2,1CDA,1CDB,1CE0,1DC0,1DC1,1DC3,1DC4,1DC5,1DC6,1DC7,1DC8,1DC9,1DCB,1DCC,1DD1,"
+    "1DD2,1DD3,1DD4,1DD5,1DD6,1DD7,1DD8,1DD9,1DDA,1DDB,1DDC,1DDD,1DDE,1DDF,1DE0,1DE1,"
+    "1DE2,1DE3,1DE4,1DE5,1DE6,1DFE,20D0,20D1,20D4,20D5,20D6,20D7,20DB,20DC,20E1,20E7,"
+    "20E9,20F0,2CEF,2CF0,2CF1,2DE0,2DE1,2DE2,2DE3,2DE4,2DE5,2DE6,2DE7,2DE8,2DE9,2DEA,"
+    "2DEB,2DEC,2DED,2DEE,2DEF,2DF0,2DF1,2DF2,2DF3,2DF4,2DF5,2DF6,2DF7,2DF8,2DF9,2DFA,"
+    "2DFB,2DFC,2DFD,2DFE,2DFF,A66F,A67C,A67D,A6F0,A6F1,A8E0,A8E1,A8E2,A8E3,A8E4,A8E5,"
+    "A8E6,A8E7,A8E8,A8E9,A8EA,A8EB,A8EC,A8ED,A8EE,A8EF,A8F0,A8F1,AAB0,AAB2,AAB3,AAB7,"
+    "AAB8,AABE,AABF,AAC1,FE20,FE21,FE22,FE23,FE24,FE25,FE26,10A0F,10A38,1D185,1D186,"
+    "1D187,1D188,1D189,1D1AA,1D1AB,1D1AC,1D1AD,1D242,1D243,1D244"
+).split(",")]
+PLACEHOLDER = "\U0010EEEE"
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+IN_TMUX = bool(os.environ.get("TMUX"))
+
+
+def graphics(keys, data=""):
+    seq = "\x1b_G" + ",".join(f"{k}={v}" for k, v in keys.items())
+    if data:
+        seq += ";" + data
+    seq += "\x1b\\"
+    if IN_TMUX:
+        seq = "\x1bPtmux;" + seq.replace("\x1b", "\x1b\x1b") + "\x1b\\"
+    return seq
+
+
+def convert(cmd):
+    if not shutil.which(cmd[0]):
+        raise RuntimeError(f"not a PNG, and {cmd[0]} isn't installed to convert it")
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        err = res.stderr.strip().splitlines()
+        if err:
+            raise RuntimeError(f"{cmd[0]}: {err[-1]}")
+        if res.returncode < 0:
+            raise RuntimeError(f"{cmd[0]} crashed ({signal.Signals(-res.returncode).name})")
+        raise RuntimeError(f"{cmd[0]} exited with status {res.returncode}")
+
+
+def load_png(src, tmpdir):
+    """Return the image as PNG bytes; the protocol takes PNG, so anything else is converted."""
+    with open(src, "rb") as f:
+        data = f.read()
+    if data[:8] == PNG_MAGIC:
+        return data
+    path = os.path.join(tmpdir, "image.png")
+    if src.lower().endswith((".svg", ".svgz")):
+        # ImageMagick's SVG renderers abort outright. An SVG has no pixel size of its own,
+        # so it's drawn into a box big enough to stay sharp at any terminal size.
+        convert(["rsvg-convert", "-a", "-w", "2048", "-h", "2048", "-o", path, src])
+    else:
+        # [0] keeps only the first frame of GIFs and other multi-frame files.
+        convert(["magick", src + "[0]", "-auto-orient", "png:" + path])
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def terminal_size():
+    with open("/dev/tty") as tty:
+        rows, cols, xpx, ypx = struct.unpack("HHHH", fcntl.ioctl(tty, termios.TIOCGWINSZ, b"\0" * 8))
+    cw = xpx / cols if xpx and cols else 0
+    ch = ypx / rows if ypx and rows else 0
+    if (not cw or not ch) and IN_TMUX:
+        # tmux doesn't always pass the pixel size through to panes, but knows the client's.
+        res = subprocess.run(
+            ["tmux", "display", "-p", "#{client_cell_width} #{client_cell_height}"],
+            capture_output=True, text=True,
+        )
+        try:
+            cw, ch = (float(v) for v in res.stdout.split())
+        except ValueError:
+            pass
+    return cols, rows, cw or 8.0, ch or 16.0
+
+
+def render(png):
+    w, h = struct.unpack(">II", png[16:24])
+    cols, rows, cw, ch = terminal_size()
+    # One row is left for the prompt that follows, so the whole image stays on screen.
+    W, H = min(cols, len(DIACRITICS)), max(1, min(rows - 1, len(DIACRITICS)))
+    scale = min(1.0, W * cw / w, H * ch / h)
+    C = max(1, min(W, round(w * scale / cw)))
+    R = max(1, min(H, round(h * scale / ch)))
+
+    # Image ids are shared by everything drawing in the terminal (every tmux pane, and
+    # every earlier imgview still in the scrollback), so each image gets a fresh random
+    # one. It travels in the placeholder cells as a 24-bit foreground colour.
+    image_id = random.randint(0x100000, 0xFFFFFF)
+    out = []
+    data = base64.b64encode(png).decode()
+    chunks = [data[i:i + 4096] for i in range(0, len(data), 4096)]
+    for n, chunk in enumerate(chunks):
+        more = 1 if n < len(chunks) - 1 else 0
+        keys = {"a": "t", "f": 100, "i": image_id, "q": 2, "m": more} if n == 0 else {"m": more, "q": 2}
+        out.append(graphics(keys, chunk))
+    # No placement id: placeholder cells without one (no underline colour) show the
+    # image's id-less virtual placement.
+    out.append(graphics({"a": "p", "U": 1, "i": image_id, "c": C, "r": R, "q": 2}))
+
+    fg = f"\x1b[38;2;{(image_id >> 16) & 255};{(image_id >> 8) & 255};{image_id & 255}m"
+    for r in range(R):
+        mark = chr(DIACRITICS[r])
+        row = "".join(PLACEHOLDER + mark + chr(DIACRITICS[c]) for c in range(C))
+        out.append(f"{fg}{row}\x1b[39m\n")
+    return "".join(out)
+
+
+def main():
+    files = sys.argv[1:]
+    if not files or files[0] in ("-h", "--help"):
+        print(USAGE)
+        sys.exit(0 if files else 2)
+    failed = False
+    with tempfile.TemporaryDirectory(prefix="imgview-") as tmpdir:
+        for src in files:
+            try:
+                png = load_png(src, tmpdir)
+                if len(files) > 1:
+                    sys.stdout.write(f"\x1b[1m{src}\x1b[0m\n")
+                sys.stdout.write(render(png))
+                sys.stdout.flush()
+            except (OSError, RuntimeError, struct.error) as e:
+                print(f"imgview: {src}: {e}", file=sys.stderr)
+                failed = True
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()
