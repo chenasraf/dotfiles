@@ -832,6 +832,11 @@ install:
     opts:
       tap: dannystewart/apps
 
+  - name: kando
+    type: brew
+    platforms:
+      only: ['macos']
+
   # Patches two freezes in the app; see _patches/top-down-sprite-maker. An app
   # update replaces the bundle and drops the patch, which fails the check, so the
   # next run puts it back.
